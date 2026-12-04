@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <utility>
 
 
 #include "src/runtime/engine/browser/web_view_host.h"
@@ -29,8 +30,264 @@
 #include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include <windowsx.h>
+#if defined(_WIN32)
+#include <bit>
+#include <cmath>
+#include "base/containers/circular_deque.h"
+#include "cc/input/touch_action.h"
+#include "third_party/blink/public/common/input/web_touch_event.h"
+#include "ui/events/blink/blink_event_util.h"
+#include "ui/events/gesture_detection/filtered_gesture_provider.h"
+#include "ui/events/velocity_tracker/motion_event_generic.h"
+#endif
 
 namespace content {
+
+#if defined(_WIN32)
+// Runs on the widget input sequence. The recognizer waits for Blink's touch
+// ACK, so DOM preventDefault() and CSS touch-action remain authoritative.
+class PlatformEventHandler::WindowsTouchInput final : public ui::GestureProviderClient {
+public:
+    explicit WindowsTouchInput(
+        mojo::Remote<blink::mojom::blink::WidgetInputHandler>& handler)
+        : handler_(handler), gestures_(ui::GestureProvider::Config(), this)
+    {
+        gestures_.SetDoubleTapSupportForPlatformEnabled(false);
+        gestures_.SetMultiTouchZoomSupportEnabled(true);
+    }
+
+    void Dispatch(blink::WebInputEvent::Type type, int nativeId, gfx::PointF point,
+        gfx::PointF screen, gfx::PointF radius, float pressure, float scale,
+        base::TimeTicks timestamp)
+    {
+        using Action = ui::MotionEvent::Action;
+        using Type = blink::WebInputEvent::Type;
+        auto contact = std::find_if(contacts_.begin(), contacts_.end(),
+            [nativeId](const Contact& value) { return value.nativeId == nativeId; });
+        Action action;
+        if (type == Type::kTouchStart) {
+            if (contact != contacts_.end()
+                || contacts_.size() == ui::MotionEvent::MAX_TOUCH_POINT_COUNT)
+                return;
+            if (contacts_.empty())
+                scale_ = scale;
+            action = contacts_.empty() ? Action::DOWN : Action::POINTER_DOWN;
+            const int slot = std::countr_one(activeIds_);
+            activeIds_ |= uint32_t{1} << slot;
+            contacts_.push_back({nativeId, ui::PointerProperties()});
+            contact = std::prev(contacts_.end());
+            contact->pointer.id = slot;
+            contact->pointer.tool_type = ui::MotionEvent::ToolType::FINGER;
+        } else if (type == Type::kTouchCancel) {
+            if (contacts_.empty())
+                return;
+            action = Action::CANCEL;
+        } else {
+            if (contact == contacts_.end())
+                return;
+            action = type == Type::kTouchEnd
+                ? (contacts_.size() == 1 ? Action::UP : Action::POINTER_UP)
+                : Action::MOVE;
+        }
+
+        if (action != Action::CANCEL) {
+            auto& pointer = contact->pointer;
+            pointer.x = point.x() / scale_;
+            pointer.y = point.y() / scale_;
+            pointer.raw_x = screen.x();
+            pointer.raw_y = screen.y();
+            pointer.pressure = pressure;
+            pointer.touch_major = 0;
+            pointer.touch_minor = 0;
+            pointer.orientation = 0;
+            pointer.SetAxesAndOrientation(radius.x() / scale_, radius.y() / scale_, 0);
+        }
+        ui::MotionEventGeneric motion(action, timestamp, contacts_.front().pointer);
+        for (size_t i = 1; i < contacts_.size(); ++i)
+            motion.PushPointer(contacts_[i].pointer);
+        if (action == Action::POINTER_DOWN || action == Action::POINTER_UP)
+            motion.set_action_index(static_cast<int>(contact - contacts_.begin()));
+
+        if (action == Action::CANCEL) {
+            contacts_.clear();
+            activeIds_ = 0;
+        } else if (type == Type::kTouchEnd) {
+            activeIds_ &= ~(uint32_t{1} << contact->pointer.id);
+            contacts_.erase(contact);
+        }
+
+        const auto handling = gestures_.OnTouchEvent(motion);
+        if (!handling.succeeded)
+            return;
+        auto touch = ui::CreateWebTouchEventFromMotionEvent(
+            motion, handling.moved_beyond_slop_region, false);
+        if (type == Type::kTouchStart) {
+            touch.touch_start_or_first_touch_move = true;
+            firstMove_ = true;
+        } else if (type == Type::kTouchMove) {
+            touch.touch_start_or_first_touch_move = std::exchange(firstMove_, false);
+        }
+        if (action == Action::MOVE) {
+            for (unsigned i = 0; i < touch.touches_length; ++i) {
+                if (touch.touches[i].id != contact->pointer.id)
+                    touch.touches[i].state = blink::WebTouchPoint::State::kStateStationary;
+            }
+        }
+        const uint32_t sequence = motion.GetUniqueEventId();
+        pendingAcks_.push_back({sequence, action,
+            touch.dispatch_type == blink::WebInputEvent::DispatchType::kBlocking, scale_});
+        handler_->DispatchEvent(Coalesced(touch, scale_), base::BindOnce(
+            &WindowsTouchInput::Acknowledge, weak_.GetWeakPtr(), sequence));
+    }
+
+private:
+    struct Contact {
+        int nativeId;
+        ui::PointerProperties pointer;
+    };
+
+    struct PendingAck {
+        uint32_t sequence;
+        ui::MotionEvent::Action action;
+        bool blocking;
+        float scale;
+        std::optional<bool> consumed;
+        std::optional<cc::TouchAction> touchAction;
+    };
+
+    static std::unique_ptr<blink::WebCoalescedInputEvent> Coalesced(
+        const blink::WebInputEvent& event, float scale)
+    {
+        if (auto scaled = ui::ScaleWebInputEvent(event, scale))
+            return std::make_unique<blink::WebCoalescedInputEvent>(
+                std::move(scaled), ui::LatencyInfo());
+        return std::make_unique<blink::WebCoalescedInputEvent>(event, ui::LatencyInfo());
+    }
+
+    void Acknowledge(uint32_t sequence, blink::mojom::InputEventResultSource, const ui::LatencyInfo&,
+        blink::mojom::InputEventResultState result,
+        blink::mojom::blink::DidOverscrollParamsPtr, blink::mojom::blink::TouchActionOptionalPtr touchAction)
+    {
+        auto found = std::find_if(pendingAcks_.begin(), pendingAcks_.end(),
+            [sequence](const PendingAck& ack) { return ack.sequence == sequence; });
+        CHECK(found != pendingAcks_.end());
+        found->consumed = result == blink::mojom::InputEventResultState::kConsumed;
+        if (touchAction)
+            found->touchAction = touchAction->touch_action;
+
+        // Compositor acknowledgements may overtake work on the main thread.
+        // Apply CSS policy in the same order as the corresponding gestures.
+        while (!pendingAcks_.empty() && pendingAcks_.front().consumed.has_value()) {
+            const auto ack = pendingAcks_.front();
+            pendingAcks_.pop_front();
+            if (ack.action == ui::MotionEvent::Action::DOWN) {
+                allowedAction_ = cc::TouchAction::kAuto;
+                gestureScale_ = ack.scale;
+                notifiedScroll_ = false;
+            }
+            if (ack.touchAction)
+                allowedAction_ &= *ack.touchAction;
+            gestures_.OnTouchEventAck(ack.sequence, *ack.consumed, ack.blocking);
+        }
+    }
+
+    bool Allows(cc::TouchAction action) const
+    {
+        return (allowedAction_ & action) != cc::TouchAction::kNone;
+    }
+
+    bool RequiresDoubleTapGestureEvents() const override { return false; }
+
+    void OnGestureEvent(const ui::GestureEventData& data) override
+    {
+        using Type = blink::WebInputEvent::Type;
+        using Action = cc::TouchAction;
+        if (!handler_.is_bound() || !handler_.is_connected())
+            return;
+        auto gesture = ui::CreateWebGestureEventFromGestureEventData(data);
+        switch (gesture.GetType()) {
+        case Type::kGestureScrollBegin: {
+            const float x = gesture.data.scroll_begin.delta_x_hint;
+            const float y = gesture.data.scroll_begin.delta_y_hint;
+            scrolling_ = gesture.data.scroll_begin.pointer_count > 1
+                ? Allows(Action::kPinchZoom)
+                : (x == 0 && y == 0)
+                    ? Allows(Action::kPan)
+                    : std::abs(x) > std::abs(y)
+                        ? Allows(x > 0 ? Action::kPanLeft : Action::kPanRight)
+                        : Allows(y > 0 ? Action::kPanUp : Action::kPanDown);
+            if (!scrolling_)
+                return;
+            if (!Allows(Action::kPanX))
+                gesture.data.scroll_begin.delta_x_hint = 0;
+            if (!Allows(Action::kPanY))
+                gesture.data.scroll_begin.delta_y_hint = 0;
+            break;
+        }
+        case Type::kGestureScrollUpdate:
+            if (!scrolling_)
+                return;
+            if (!Allows(Action::kPanX))
+                gesture.data.scroll_update.delta_x = 0;
+            if (!Allows(Action::kPanY))
+                gesture.data.scroll_update.delta_y = 0;
+            if (!std::exchange(notifiedScroll_, true)) {
+                // The page gets pointercancel at the native scrolling handoff.
+                blink::WebTouchEvent started(Type::kTouchScrollStarted,
+                    gesture.GetModifiers(), gesture.TimeStamp());
+                started.dispatch_type = blink::WebInputEvent::DispatchType::kEventNonBlocking;
+                handler_->DispatchNonBlockingEvent(Coalesced(started, gestureScale_));
+            }
+            break;
+        case Type::kGestureFlingStart:
+            // Blink expects a browser-side fling controller, which this host
+            // does not have. Finish the direct pan rather than leaving it open.
+            gesture.SetType(Type::kGestureScrollEnd);
+            gesture.data.scroll_end = {};
+            gesture.data.scroll_end.delta_units = ui::ScrollGranularity::kScrollByPrecisePixel;
+            [[fallthrough]];
+        case Type::kGestureScrollEnd:
+            if (!std::exchange(scrolling_, false))
+                return;
+            break;
+        case Type::kGestureFlingCancel:
+            return;
+        case Type::kGesturePinchBegin:
+            pinching_ = Allows(Action::kPinchZoom);
+            if (!pinching_)
+                return;
+            break;
+        case Type::kGesturePinchUpdate:
+            if (!pinching_)
+                return;
+            break;
+        case Type::kGesturePinchEnd:
+            if (!std::exchange(pinching_, false))
+                return;
+            break;
+        case Type::kUndefined:
+            return;
+        default:
+            break;
+        }
+        handler_->DispatchNonBlockingEvent(Coalesced(gesture, gestureScale_));
+    }
+
+    mojo::Remote<blink::mojom::blink::WidgetInputHandler>& handler_;
+    ui::FilteredGestureProvider gestures_;
+    base::circular_deque<PendingAck> pendingAcks_;
+    absl::InlinedVector<Contact, 2> contacts_;
+    uint32_t activeIds_ = 0;
+    cc::TouchAction allowedAction_ = cc::TouchAction::kAuto;
+    float scale_ = 1;
+    float gestureScale_ = 1;
+    bool firstMove_ = false;
+    bool notifiedScroll_ = false;
+    bool scrolling_ = false;
+    bool pinching_ = false;
+    base::WeakPtrFactory<WindowsTouchInput> weak_{this};
+};
+#endif
 
 ULONG verticalScrollLines()
 {
@@ -106,6 +363,31 @@ void PlatformEventHandler::destroy()
         runner->PostTask(FROM_HERE, base::BindOnce([](PlatformEventHandler* self) { delete self; }, base::Unretained(this)));
     }
 }
+
+#if defined(_WIN32)
+void PlatformEventHandler::fireTouchPointer(blink::WebInputEvent::Type type, int id,
+    gfx::PointF point, gfx::PointF screen, gfx::PointF radius, float pressure,
+    float scale, base::TimeTicks timestamp)
+{
+    auto dispatch = [](PlatformEventHandler* self, blink::WebInputEvent::Type type, int id,
+                        gfx::PointF point, gfx::PointF screen, gfx::PointF radius,
+                        float pressure, float scale, base::TimeTicks timestamp) {
+        base::AutoLock lock(self->m_lock);
+        if (!self->m_blinkWidgetInputHandler.is_bound() || !self->m_blinkWidgetInputHandler.is_connected())
+            return;
+        if (!self->m_windowsTouchInput)
+            self->m_windowsTouchInput =
+                std::make_unique<WindowsTouchInput>(self->m_blinkWidgetInputHandler);
+        self->m_windowsTouchInput->Dispatch(type, id, point, screen, radius, pressure, scale, timestamp);
+    };
+    auto runner = blink::ThreadScheduler::CompositorThreadScheduler()->InputTaskRunner();
+    if (m_isDispatchDirectlyToWidget || runner->BelongsToCurrentThread())
+        dispatch(this, type, id, point, screen, radius, pressure, scale, timestamp);
+    else
+        runner->PostTask(FROM_HERE, base::BindOnce(dispatch, base::Unretained(this),
+            type, id, point, screen, radius, pressure, scale, timestamp));
+}
+#endif
 
 bool PlatformEventHandler::isDraggableRegionNcHitTest(HWND hWnd, const gfx::Point& pos, const blink::WebVector<blink::WebDraggableRegion>& draggableRegion)
 {

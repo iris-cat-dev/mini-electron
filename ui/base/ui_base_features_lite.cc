@@ -103,6 +103,11 @@ const char kShowDCLayerDebugBorders[] = "show-dc-layer-debug-borders";
 
 namespace features {
 
+#if BUILDFLAG(IS_WIN)
+BASE_FEATURE(kStylusSpecificTapSlop, "StylusSpecificTapSlop", base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kEnableGestureBeginEndTypes, "EnableGestureBeginEndTypes", base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
+
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_WIN)
 // Cached in Java as well, make sure defaults are updated together.
 BASE_FEATURE(kElasticOverscroll, "ElasticOverscroll",

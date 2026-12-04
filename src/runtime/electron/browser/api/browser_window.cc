@@ -50,6 +50,7 @@
 #include <shobjidl.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cmath>
 #include <limits>
@@ -1671,6 +1672,116 @@ public:
         return m_webContents;
     }
 
+    void cancelTouchSequence()
+    {
+        if (!m_touchCount)
+            return;
+        if (auto* target = nativeDragContents(m_touchView))
+            target->sendInput(base::Value::Dict().Set("type", "touchCancel"));
+        m_touchPointers.fill(0);
+        m_touchCount = 0;
+        m_touchView = nullptr;
+    }
+
+    bool handleTouchPointer(HWND hwnd, UINT message, WPARAM wParam)
+    {
+        const UINT32 id = GET_POINTERID_WPARAM(wParam);
+        if (!id)
+            return false;
+        auto contact = std::find(m_touchPointers.begin(), m_touchPointers.end(), id);
+        const bool tracked = contact != m_touchPointers.end();
+        if (message == WM_POINTERCAPTURECHANGED) {
+            if (tracked)
+                cancelTouchSequence();
+            return tracked;
+        }
+
+        POINTER_INPUT_TYPE pointerType;
+        if (!tracked && (!::GetPointerType(id, &pointerType) || pointerType != PT_TOUCH))
+            return false;
+
+        if (message != WM_POINTERDOWN && !tracked)
+            return m_touchCount != 0;
+        if (m_isIgnoreMouseEvents)
+            return tracked;
+
+        POINTER_TOUCH_INFO touch = {};
+        if (!::GetPointerTouchInfo(id, &touch)
+            || (touch.pointerInfo.pointerFlags & POINTER_FLAG_CANCELED)) {
+            if (tracked)
+                cancelTouchSequence();
+            return tracked;
+        }
+        const POINT screen = touch.pointerInfo.ptPixelLocation;
+        POINT client = screen;
+        if (!::ScreenToClient(hwnd, &client)) {
+            if (tracked)
+                cancelTouchSequence();
+            return tracked;
+        }
+        if (message == WM_POINTERDOWN) {
+            if (tracked)
+                return true;
+            if (!m_touchCount) {
+                // Leave native window controls and window drag/resize routes intact.
+                if (captionButtonFromPoint(client) != CaptionButtonNone)
+                    return false;
+                m_touchView = findHittestBrowserview(client.x, client.y);
+            }
+            contact = std::find(m_touchPointers.begin(), m_touchPointers.end(), 0);
+            if (contact == m_touchPointers.end())
+                return true;
+            *contact = id;
+            ++m_touchCount;
+        }
+        if (message == WM_POINTERDOWN && m_touchCount == 1) {
+            const bool focusable = m_createWindowParam && m_createWindowParam->isFocusable;
+            setFocusedBrowserView(m_touchView);
+            if (::GetPropW(hwnd, kPropW) != this || isClosed() || *contact != id)
+                return true;
+            if (focusable && ::GetFocus() != hwnd) {
+                ::SetFocus(hwnd);
+                // WM_SETFOCUS can run application code that closes the
+                // window or cancels this contact. Resolve the target after it.
+                if (::GetPropW(hwnd, kPropW) != this || isClosed() || *contact != id)
+                    return true;
+            }
+        }
+
+        if (auto* target = nativeDragContents(m_touchView)) {
+            if (m_touchView) {
+                const RECT bounds = m_touchView->getClientRect();
+                client.x -= bounds.left;
+                client.y -= bounds.top;
+            }
+            const auto screenDip = display::win::ScreenWin::ScreenToDIPPoint(
+                gfx::PointF(screen.x, screen.y));
+            // Match the native mouse path: physical widget coordinates and desktop DIP.
+            base::Value::Dict event;
+            event.Set("type", message == WM_POINTERDOWN ? "touchStart"
+                : message == WM_POINTERUP ? "touchEnd" : "touchMove");
+            event.Set("pointerId", static_cast<int>(id));
+            event.Set("x", static_cast<int>(client.x));
+            event.Set("y", static_cast<int>(client.y));
+            event.Set("screenX", screenDip.x());
+            event.Set("screenY", screenDip.y());
+            event.Set("radiusX", touch.touchMask & TOUCH_MASK_CONTACTAREA
+                ? (touch.rcContact.right - touch.rcContact.left) / 2.0 : 1.0);
+            event.Set("radiusY", touch.touchMask & TOUCH_MASK_CONTACTAREA
+                ? (touch.rcContact.bottom - touch.rcContact.top) / 2.0 : 1.0);
+            event.Set("pressure", touch.touchMask & TOUCH_MASK_PRESSURE
+                ? touch.pressure / 1024.0 : 0.5);
+            target->sendInput(std::move(event));
+        }
+        if (message == WM_POINTERUP) {
+            *contact = 0;
+            if (!--m_touchCount)
+                m_touchView = nullptr;
+        }
+        // Do not let DefWindowProc promote handled touch to mouse selection.
+        return true;
+    }
+
     WebContents* nativeDragContents(BrowserView* view) const
     {
         if (!view)
@@ -1861,6 +1972,16 @@ public:
         }
 
         switch (message) {
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+        case WM_POINTERCAPTURECHANGED:
+            if (handleTouchPointer(hWnd, message, wParam))
+                return 0;
+            break;
+        case WM_CANCELMODE:
+            cancelTouchSequence();
+            break;
         case WM_D3D_PRESENTATION_DEVICE_LOST:
             onD3DDeviceLost();
             return 0;
@@ -1900,6 +2021,7 @@ public:
         } break;
 
         case WM_NCDESTROY:
+            cancelTouchSequence();
             m_gpuPresenter.reset();
             mini_electron::win::DCompPresenter::ForgetDiagnostics(hWnd);
             m_gpuLayers.clear();
@@ -1929,6 +2051,7 @@ public:
             m_webContents = nullptr;
 
             IdLiveDetect::get()->deconstructed(m_id);
+            m_live.Reset();
             break;
 
         case WM_TIMER:
@@ -2671,6 +2794,8 @@ private:
             BrowserView* view = *it;
             if (view != browserView)
                 continue;
+            if (m_touchView == browserView)
+                cancelTouchSequence();
             if (m_dropTarget)
                 m_dropTarget->browserViewWillDetach(browserView);
             if (m_foucsBrowserView == browserView)
@@ -3164,8 +3289,11 @@ private:
     {
         if (0 == info.Length())
             return;
-        if (info[0]->IsBoolean())
-            m_isIgnoreMouseEvents = info[0]->ToBoolean(info.GetIsolate())->Value();
+        if (!info[0]->IsBoolean())
+            return;
+        m_isIgnoreMouseEvents = info[0]->ToBoolean(info.GetIsolate())->Value();
+        if (m_isIgnoreMouseEvents)
+            cancelTouchSequence();
     }
 
     void setContentProtectionApi()
@@ -3844,6 +3972,11 @@ private:
             BrowserWindow* self = newWindow(&options, args.This());
             if (!self)
                 return;
+            // An HWND can receive focus and other callbacks after JavaScript
+            // drops its last reference. The native window owns its wrapper
+            // until WM_NCDESTROY removes both native callback entry points.
+            if (self->m_state == WindowInited && ::IsWindow(self->m_hWnd))
+                self->m_live.Reset(isolate, args.This());
             WindowList::getInstance()->addWindow(self);
             if (self->m_webContents && self->m_state == WindowInited
                 && ::IsWindow(self->m_hWnd) && App::getInstance()) {
@@ -3917,6 +4050,9 @@ private:
     bool m_hasShadow = true;
     bool m_isDocumentEdited;
     bool m_isIgnoreMouseEvents;
+    std::array<UINT32, 16> m_touchPointers = {};
+    size_t m_touchCount = 0;
+    BrowserView* m_touchView = nullptr;
     bool m_isMouseDown;
 
     bool m_titleBarOverlayEnabled;

@@ -16,6 +16,7 @@
 #include "src/runtime/engine/bindings/callback_registry.h"
 #include "src/runtime/network/loader/page_net_extra_data.h"
 #include "third_party/blink/public/web/web_draggable_region.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
 #include "v8.h"
@@ -166,6 +167,11 @@ public:
         std::optional<gfx::PointF> screenPosition);
     void onMouseMessage(unsigned int message, int x, int y, unsigned int flags,
         std::optional<gfx::PointF> screenPosition = std::nullopt);
+#if defined(_WIN32)
+    void onTouchPointer(blink::WebInputEvent::Type type, int id, gfx::PointF physicalPoint,
+        gfx::PointF screenPoint, gfx::PointF physicalRadius, float pressure,
+        float deviceScale, base::TimeTicks timestamp);
+#endif
     bool onKeyUp(unsigned int virtualKeyCode, unsigned int flags, BOOL isSystemKey);
     bool onKeyDown(unsigned int virtualKeyCode, unsigned int flags, BOOL isSystemKey);
     bool onKeyPress(unsigned int virtualKeyCode, unsigned int flags, BOOL isSystemKey);

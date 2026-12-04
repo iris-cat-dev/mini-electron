@@ -127,6 +127,11 @@ public:
         std::optional<gfx::PointF> screenPosition = std::nullopt);
     void firePreciseWheelEvent(int x, int y, float deltaX, float deltaY, int modifiers,
         std::optional<gfx::PointF> screenPosition);
+#if defined(_WIN32)
+    void fireTouchPointer(blink::WebInputEvent::Type type, int id, gfx::PointF physicalPoint,
+        gfx::PointF screenPoint, gfx::PointF physicalRadius, float pressure,
+        float deviceScale, base::TimeTicks timestamp);
+#endif
     void fireCaptureChangedEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
     void fireTouchEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
     void fireRealTouchEvent(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -181,6 +186,10 @@ private:
         float deltaX, float deltaY, int modifiers, ui::ScrollGranularity deltaUnits, bool precise = false,
         std::optional<gfx::PointF> screenPosition = std::nullopt);
 
+#if defined(_WIN32)
+    class WindowsTouchInput;
+    std::unique_ptr<WindowsTouchInput> m_windowsTouchInput;
+#endif
     friend class RenderWidgetHostImpl;
 
     bool m_isDraggableRegionNcHitTest;

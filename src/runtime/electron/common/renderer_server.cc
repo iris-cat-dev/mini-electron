@@ -2862,6 +2862,11 @@ private:
         int flags = event.FindInt("modifiers").value_or(0);
 #if BUILDFLAG(IS_WIN)
         const int native_message = event.FindInt("nativeMessage").value_or(0);
+        using InputType = blink::WebInputEvent::Type;
+        const InputType touch_type = *type == "touchStart" ? InputType::kTouchStart
+            : *type == "touchMove" ? InputType::kTouchMove
+            : *type == "touchEnd" ? InputType::kTouchEnd
+            : *type == "touchCancel" ? InputType::kTouchCancel : InputType::kUndefined;
 #endif
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
         std::optional<gfx::PointF> screenPosition;
@@ -2876,16 +2881,16 @@ private:
         int guest_x = x;
         int guest_y = y;
 #if BUILDFLAG(IS_WIN)
-        if (native_message) {
-            float scale;
+        float device_scale = 1.f;
+        if (native_message || touch_type != InputType::kUndefined) {
             {
                 std::lock_guard<std::mutex> lock(viewport_lock_);
-                scale = viewport_scale_;
+                device_scale = viewport_scale_;
             }
-            if (scale != 1.f) {
-                const auto logical_coordinate = [scale](int coordinate) {
+            if (device_scale != 1.f) {
+                const auto logical_coordinate = [device_scale](int coordinate) {
                     return static_cast<int>(std::clamp(
-                        std::floor(coordinate / static_cast<double>(scale)),
+                        std::floor(coordinate / static_cast<double>(device_scale)),
                         static_cast<double>(std::numeric_limits<int>::min()),
                         static_cast<double>(std::numeric_limits<int>::max())));
                 };
@@ -2896,6 +2901,23 @@ private:
 #endif
         int button = 0;
         int guest_id = HitTestGuest(guest_x, guest_y, *type);
+#if BUILDFLAG(IS_WIN)
+        if (touch_type != InputType::kUndefined) {
+            const int pointer_id = event.FindInt("pointerId").value_or(0);
+            if (touch_type == InputType::kTouchStart) {
+                if (touch_pointer_ids_.empty())
+                    touch_guest_ = guest_id;
+                touch_pointer_ids_.insert(pointer_id);
+            }
+            guest_id = touch_guest_;
+            if (touch_type == InputType::kTouchEnd)
+                touch_pointer_ids_.erase(pointer_id);
+            if (touch_type == InputType::kTouchCancel)
+                touch_pointer_ids_.clear();
+            if (touch_pointer_ids_.empty())
+                touch_guest_ = 0;
+        }
+#endif
         if (*type == "mouseMove" || *type == "mouseDown" || *type == "mouseUp"
             || *type == "mouseLeave") {
             if (*type == "mouseLeave" || cursor_capture_buttons_)
@@ -2969,10 +2991,32 @@ private:
                         static_cast<int64_t>(guest_y) - found->second.y,
                         std::numeric_limits<int>::min(), std::numeric_limits<int>::max())));
             }
+#if BUILDFLAG(IS_WIN)
+            if (touch_type != InputType::kUndefined && device_scale != 1.f) {
+                guest_event.Set("radiusX", event.FindDouble("radiusX").value_or(1) / device_scale);
+                guest_event.Set("radiusY", event.FindDouble("radiusY").value_or(1) / device_scale);
+            }
+#endif
             payload.Set("event", std::move(guest_event));
             SendEvent("guest-input", std::move(payload));
             return true;
         }
+#if BUILDFLAG(IS_WIN)
+        if (touch_type != InputType::kUndefined) {
+            content::WebViewHost* host = View();
+            if (!host)
+                return false;
+            const auto point = gfx::PointF(x, y);
+            const auto radius = gfx::PointF(
+                std::max(0.0, event.FindDouble("radiusX").value_or(1)),
+                std::max(0.0, event.FindDouble("radiusY").value_or(1)));
+            host->onTouchPointer(touch_type, event.FindInt("pointerId").value_or(0),
+                point, screenPosition.value_or(point), radius,
+                std::clamp(event.FindDouble("pressure").value_or(0.5), 0.0, 1.0),
+                device_scale, base::TimeTicks::Now());
+            return true;
+        }
+#endif
         if (*type == "imeSetComposition" || *type == "imeCommitText"
             || *type == "imeFinishComposition") {
             const std::string* text = event.FindString("text");
@@ -3269,6 +3313,10 @@ private:
     std::atomic<int> cursor_guest_ { 0 };
     std::atomic<int> captured_cursor_guest_ { 0 };
     std::atomic<unsigned> cursor_capture_buttons_ { 0 };
+#if BUILDFLAG(IS_WIN)
+    int touch_guest_ = 0;
+    std::set<int> touch_pointer_ids_;
+#endif
 
     int HitTestGuest(int x, int y, const std::string& type)
     {

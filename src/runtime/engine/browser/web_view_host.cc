@@ -606,7 +606,8 @@ void WebViewHost::setDefaultPreferences(blink::WebViewImpl* webWiew)
 {
 
     blink::web_pref::WebPreferences webPreferences = webWiew->GetWebPreferences();
-    webPreferences.touch_event_feature_detection_enabled = false; // ����治�ṩontouchstart��document
+    // Remote touch can be present even when Windows reports no attached digitizer.
+    webPreferences.touch_event_feature_detection_enabled = BUILDFLAG(IS_WIN);
     // Both desktop hosts deliver mouse/trackpad input. Leaving these unset
     // makes responsive interfaces choose touch-only hit targets and gestures.
     webPreferences.available_pointer_types = ui::POINTER_TYPE_FINE;
@@ -1383,6 +1384,17 @@ void WebViewHost::onPreciseWheelEvent(int x, int y, float deltaX, float deltaY, 
     if (m_platformEventHandler)
         m_platformEventHandler->firePreciseWheelEvent(x, y, deltaX, deltaY, modifiers, screenPosition);
 }
+
+#if defined(_WIN32)
+void WebViewHost::onTouchPointer(blink::WebInputEvent::Type type, int id, gfx::PointF physicalPoint,
+    gfx::PointF screenPoint, gfx::PointF physicalRadius, float pressure,
+    float deviceScale, base::TimeTicks timestamp)
+{
+    if (m_platformEventHandler)
+        m_platformEventHandler->fireTouchPointer(type, id, physicalPoint, screenPoint,
+            physicalRadius, pressure, deviceScale, timestamp);
+}
+#endif
 
 bool WebViewHost::onKeyUp(unsigned int virtualKeyCode, unsigned int flags, BOOL isSystemKey)
 {
