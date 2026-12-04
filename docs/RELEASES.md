@@ -6,6 +6,22 @@
 
 These are historical release and verification records, not a claim that every platform ships every change. npm installer and native runtime versions are independent. See [installation](INSTALLATION.md) and [publishing](RELEASING.md).
 
+### Windows runtime 0.1.48 — native touch input
+
+Windows web content supports touch scrolling, single-tap activation, and
+dragging custom controls while honoring `touch-action`. Inertial touchscreen
+scrolling after release is not supported. Open native windows retain their
+JavaScript `BrowserWindow` wrappers until destruction.
+
+Published [v0.1.48](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.48)
+from [`78f242c01`](https://github.com/iris-cat-dev/mini-electron/commit/78f242c011cb65fe6bc9ba9f95354f454ffdd685).
+Win32-injected touch passed scrolling, single-tap activation, and custom
+dragging alongside mouse selection. No physical touchscreen was used. The
+packaged runtime passed the window-lifetime and maximized work-area smokes.
+All four release assets matched their local sizes and SHA-256 hashes. A fresh
+unpinned install selected `0.1.48` through `runtime-v1-win32-x64` and matched
+the verified executable hash. macOS remains on `0.1.46`; npm is unchanged.
+
 ### Windows runtime 0.1.47 — maximized window geometry fix
 
 Maximized frameless windows re-fit the current monitor's work area after display,
