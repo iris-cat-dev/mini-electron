@@ -6,6 +6,21 @@
 
 These are historical release and verification records, not a claim that every platform ships every change. npm installer and native runtime versions are independent. See [installation](INSTALLATION.md) and [publishing](RELEASING.md).
 
+### Windows runtime 0.1.49 — maximized window sizing
+
+Frameless windows without an explicit maximum size no longer keep an outdated
+tracking limit after display changes. Explicit limits still apply per axis.
+
+Published [v0.1.49](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.49)
+from [`753d5d59d`](https://github.com/iris-cat-dev/mini-electron/commit/753d5d59da301411da3091be8ea7f6729854112c).
+The packaged runtime passed native work-area, restore, re-maximize, fullscreen,
+pointer coordinate, and SQLite checks. The two tracking limits were simulated
+on one Windows display at 144 DPI; no physical mode or monitor change was tested.
+All four uploaded assets matched the local sizes and SHA-256 hashes. A fresh
+unpinned install with npm installer `0.1.13` selected `0.1.49` through
+`runtime-v1-win32-x64`, matched the verified executable hash, and passed the
+native work-area smoke again. The macOS channel and npm package are unchanged.
+
 ### Windows runtime 0.1.48 — native touch input
 
 Windows web content supports touch scrolling, single-tap activation, and
