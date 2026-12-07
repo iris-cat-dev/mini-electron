@@ -7,6 +7,9 @@ internal static class PointerScreenCoordinatesHelper
 {
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MinMaxInfo {
+        public Point Reserved, MaxSize, MaxPosition, MinTrack, MaxTrack;
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)] private struct MonitorInfo {
         public int Size;
         public Rect Monitor;
@@ -27,6 +30,8 @@ internal static class PointerScreenCoordinatesHelper
     [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
     private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
+    private static extern IntPtr SendMinMaxInfo(IntPtr window, uint message, UIntPtr wParam, ref MinMaxInfo info, uint flags, uint timeout, out UIntPtr result);
 
     private static string RectJson(Rect rect)
     {
@@ -57,6 +62,21 @@ internal static class PointerScreenCoordinatesHelper
                 throw new InvalidOperationException("Target HWND is not a live window");
             if (actualProcess != expectedProcess)
                 throw new InvalidOperationException("Target HWND is not owned by the expected PID");
+
+            if (action == "trackSize") {
+                if (args.Length != 5) throw new ArgumentException("trackSize requires a native width and height");
+                // Seed the input as User32 does, without changing the actual display mode.
+                var info = new MinMaxInfo { MaxTrack = new Point {
+                    X = int.Parse(args[3], CultureInfo.InvariantCulture),
+                    Y = int.Parse(args[4], CultureInfo.InvariantCulture)
+                } };
+                const uint WM_GETMINMAXINFO = 0x0024, SMTO_ABORTIFHUNG = 2;
+                UIntPtr result;
+                if (SendMinMaxInfo(window, WM_GETMINMAXINFO, UIntPtr.Zero,
+                    ref info, SMTO_ABORTIFHUNG, 2000, out result) == IntPtr.Zero) throw new Win32Exception();
+                Console.WriteLine("[{0},{1}]", info.MaxTrack.X, info.MaxTrack.Y);
+                return 0;
+            }
 
             Rect windowRect, clientRect;
             Point clientOrigin = new Point();

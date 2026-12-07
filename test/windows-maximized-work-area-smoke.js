@@ -14,9 +14,9 @@ const exec = promisify(execFile);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 app.on('window-all-closed', () => {});
 
-async function probe(win, action = 'geometry') {
+async function probe(win, action = 'geometry', ...args) {
   const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
-  const { stdout } = await exec(helper, [action, String(process.pid), hwnd], {
+  const { stdout } = await exec(helper, [action, String(process.pid), hwnd, ...args.map(String)], {
     encoding: 'utf8', windowsHide: true, timeout: 5000
   });
   return JSON.parse(stdout);
@@ -33,18 +33,47 @@ async function waitForWorkArea(win, expected, label) {
   assert.deepEqual(state.window, expected, label);
 }
 
+async function verifySingleAxisLimits(options, dpi) {
+  for (const [axis, key] of ['maxWidth', 'maxHeight'].entries()) {
+    const limit = 641;
+    const win = new BrowserWindow({ ...options, [key]: limit });
+    try {
+      const native = [2560, 1440];
+      const expected = [...native];
+      expected[axis] = Math.ceil(limit * dpi / 96);
+      assert.deepEqual(await probe(win, 'trackSize', ...native), expected, `${key} caps only its own axis`);
+      assert.deepEqual(win.getMaximumSize(), axis === 0 ? [limit, 0] : [0, limit]);
+    } finally {
+      win.destroy();
+    }
+  }
+}
+
 async function verifyDisplay(display) {
   const area = display.workArea;
-  const win = new BrowserWindow({
+  const options = {
     x: area.x + Math.floor(area.width / 4), y: area.y + Math.floor(area.height / 4),
     width: Math.floor(area.width / 2), height: Math.floor(area.height / 2),
     minWidth: 1, minHeight: 1, show: false, focusable: false, skipTaskbar: true,
     frame: false, titleBarStyle: 'hidden', titleBarOverlay: { height: 29 }
-  });
+  };
+  const win = new BrowserWindow(options);
   try {
     win.showInactive();
-    const { window: initial, monitor: { workArea } } = await probe(win);
+    const { window: initial, monitor: { workArea }, dpi } = await probe(win);
     assert.equal(screen.getDisplayMatching(win.getBounds()).id, display.id);
+    const largerTrackSize = [2560, 1440];
+    for (const native of [[1920, 1080], largerTrackSize]) {
+      assert.deepEqual(await probe(win, 'trackSize', ...native), native, 'default tracks current native limits');
+    }
+    assert.deepEqual(win.getMaximumSize(), [0, 0]);
+    const explicit = [641, 533];
+    win.setMaximumSize(...explicit);
+    assert.deepEqual(await probe(win, 'trackSize', ...largerTrackSize), explicit.map(dim => Math.ceil(dim * dpi / 96)));
+    assert.deepEqual(win.getMaximumSize(), explicit);
+    win.setMaximumSize(0, 0);
+    assert.deepEqual(await probe(win, 'trackSize', ...largerTrackSize), largerTrackSize, 'clearing limits restores native tracking');
+
     win.maximize();
     await waitForWorkArea(win, workArea, 'initial maximized bounds');
     const normal = win.getNormalBounds();
@@ -74,6 +103,12 @@ async function verifyDisplay(display) {
     await pause(100);
     assert.deepEqual((await probe(win)).window, initial, 'display notifications must leave a normal window alone');
 
+    win.maximize();
+    await waitForWorkArea(win, workArea, 'maximized bounds after restore');
+    assert.ok(win.isMaximized());
+    win.unmaximize();
+    assert.deepEqual((await probe(win)).window, initial, 'second restore must return to the original bounds');
+
     win.setFullScreen(true);
     const fullscreen = await probe(win);
     assert.deepEqual(fullscreen.window, fullscreen.monitor.bounds);
@@ -81,6 +116,8 @@ async function verifyDisplay(display) {
     await pause(100);
     assert.ok(win.isFullScreen());
     assert.deepEqual((await probe(win)).window, fullscreen.window, 'work area changes must not shrink fullscreen');
+    await verifySingleAxisLimits(options, dpi);
+    console.log(`PASS: ${dpi} DPI, ${workArea.width}x${workArea.height} px work area, native tracking limits and window geometry`);
   } finally {
     win.destroy();
   }

@@ -239,12 +239,25 @@ Native close transitions to the destroyed state before `closed` listeners run;
 Maximized frameless windows re-fit to the current monitor's work area after
 display, work-area, or DPI changes without activating the window or changing
 its restore bounds. Normal and fullscreen windows do not use this re-fit path.
-On an unlocked desktop, the native smoke sends notifications only to its own
-test windows; it does not change system display settings:
+
+When `maxWidth` or `maxHeight` is omitted or zero, Windows supplies the current
+maximum tracking size for that axis. Nonzero limits are in DIP and are converted
+to pixels at the window's current scale. `getMaximumSize()` reports `0` for an
+unset axis, and `setMaximumSize()` can clear either limit by passing `0`.
+
+On an unlocked desktop, the native smoke supplies different default track sizes
+to the same HWND and exercises work-area re-fit, restore, re-maximize and
+fullscreen. It does not change system display settings:
 
 ```sh
 ./out/windows-x64/mini-electron.exe --app=test/windows-maximized-work-area-smoke.js
 ```
+
+To verify a real mode change, maximize an opaque frameless window without
+either limit set. Keep the same HWND while switching from 1920×1080 to 2560×1440
+or moving the window to a larger monitor. Compare `ptMaxTrackSize`, `ptMaxSize`,
+the native outer rectangle, and DWM visible bounds against the destination work
+area. Verify the window stays maximized, then restore and maximize it again.
 
 The Windows host declares Per-Monitor V2 DPI awareness and initializes its native
 screen before creating the first window. Window bounds/positions and viewport sizes remain in DIP;

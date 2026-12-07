@@ -100,8 +100,9 @@ public:
         bool skipTaskbar = false;
         int minWidth = 100;
         int minHeight = 100;
-        int maxWidth = 500;
-        int maxHeight = 500;
+        // Zero leaves the corresponding axis at the system default.
+        int maxWidth = 0;
+        int maxHeight = 0;
         bool m_isNodeIntegration = false;
         bool m_isNodeIntegrationInSubframes = false;
         bool m_isContextIsolation = true;

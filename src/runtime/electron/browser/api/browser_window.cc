@@ -2126,12 +2126,19 @@ public:
             MINMAXINFO* minmaxInfo = (MINMAXINFO*)lParam;
             const gfx::Size minimum = display::win::ScreenWin::DIPToScreenSize(
                 hWnd, gfx::Size(m_createWindowParam->minWidth, m_createWindowParam->minHeight));
-            const gfx::Size maximum = display::win::ScreenWin::DIPToScreenSize(
-                hWnd, gfx::Size(m_createWindowParam->maxWidth, m_createWindowParam->maxHeight));
             minmaxInfo->ptMinTrackSize.x = minimum.width();
             minmaxInfo->ptMinTrackSize.y = minimum.height();
-            minmaxInfo->ptMaxTrackSize.x = maximum.width();
-            minmaxInfo->ptMaxTrackSize.y = maximum.height();
+            const int maxWidth = m_createWindowParam->maxWidth;
+            const int maxHeight = m_createWindowParam->maxHeight;
+            // User32 supplies current native tracking limits for unconstrained axes.
+            if (maxWidth || maxHeight) {
+                const gfx::Size maximum = display::win::ScreenWin::DIPToScreenSize(
+                    hWnd, gfx::Size(maxWidth, maxHeight));
+                if (maxWidth)
+                    minmaxInfo->ptMaxTrackSize.x = maximum.width();
+                if (maxHeight)
+                    minmaxInfo->ptMaxTrackSize.y = maximum.height();
+            }
             if (!m_createWindowParam->isFrame && !m_isFullScreen) {
                 HMONITOR monitor = ::MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
                 MONITORINFO info = { sizeof(info) };
@@ -3699,8 +3706,8 @@ private:
 
         options->GetBydefaultVal("minWidth", 400, &createWindowParam->minWidth);
         options->GetBydefaultVal("minHeight", 400, &createWindowParam->minHeight);
-        options->GetBydefaultVal("maxWidth", ::GetSystemMetrics(SM_CXSCREEN), &createWindowParam->maxWidth);
-        options->GetBydefaultVal("maxHeight", ::GetSystemMetrics(SM_CYSCREEN), &createWindowParam->maxHeight);
+        options->Get("maxWidth", &createWindowParam->maxWidth);
+        options->Get("maxHeight", &createWindowParam->maxHeight);
         options->GetBydefaultVal("transparent", false, &createWindowParam->transparent);
         options->GetBydefaultVal("center", false, &createWindowParam->isCenter);
         options->GetBydefaultVal("resizable", true, &createWindowParam->isResizable);
