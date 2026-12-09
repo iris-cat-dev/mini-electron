@@ -16,6 +16,7 @@ if (outputDirectory) {
   fs.mkdirSync(outputDirectory, { recursive: true });
 }
 let captures = 0;
+let captureHostedPopup = false;
 const probe = path.join(temporary, 'popup-probe.exe');
 app.setName(`mini-popup-frame-sink-${process.pid}`);
 app.setPath('userData', path.join(temporary, 'profile'));
@@ -47,10 +48,14 @@ function compileProbe() {
   fs.writeFileSync(source, `using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Drawing;
+using System.Drawing.Imaging;
 class PopupProbe {
   private delegate bool Visit(IntPtr hwnd, IntPtr data);
   [DllImport("user32.dll")] private static extern bool EnumWindows(Visit visit, IntPtr data);
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+  [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int capacity);
   [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
@@ -68,6 +73,7 @@ class PopupProbe {
     }
     uint expected = UInt32.Parse(args[0]);
     int total = 0, visible = 0;
+    IntPtr popup = IntPtr.Zero;
     if (!EnumWindows(delegate(IntPtr hwnd, IntPtr data) {
       uint pid;
       GetWindowThreadProcessId(hwnd, out pid);
@@ -76,15 +82,27 @@ class PopupProbe {
         GetClassName(hwnd, name, name.Capacity);
         if (name.ToString() == "_WebWindow_") {
           total++;
+          popup = hwnd;
           if (IsWindowVisible(hwnd)) visible++;
         }
       }
       return true;
     }, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
+    if (args.Length == 2) {
+      if (total != 1 || visible != 1) throw new Exception("Expected exactly one visible fixture popup");
+      Rect rect;
+      if (!GetWindowRect(popup, out rect)) throw new System.ComponentModel.Win32Exception();
+      using (var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top))
+      using (var graphics = Graphics.FromImage(bitmap)) {
+        graphics.CopyFromScreen(rect.Left, rect.Top, 0, 0, bitmap.Size, CopyPixelOperation.SourceCopy);
+        bitmap.Save(args[1], ImageFormat.Png);
+      }
+    }
     Console.WriteLine("{0},{1}", total, visible);
   }
 }`);
-  execFileSync(compiler, ['/nologo', `/out:${probe}`, source], { windowsHide: true, timeout: 30000 });
+  execFileSync(compiler, ['/nologo', '/reference:System.Drawing.dll', `/out:${probe}`, source],
+    { windowsHide: true, timeout: 30000 });
 }
 
 const html = `<!doctype html><meta charset=utf-8>
@@ -122,16 +140,27 @@ async function createWindow() {
   return contents;
 }
 
-async function expectBackground(contents, expectedPixel) {
+async function waitForPaint(contents) {
   await contents.executeJavaScript(`new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('main widget paint deadline')), 5000);
     requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
   })`);
+}
+
+async function expectBackground(contents, expectedPixel) {
+  await waitForPaint(contents);
   const frame = await contents.capturePage();
   if (outputDirectory)
     fs.writeFileSync(path.join(outputDirectory, `main-${++captures}.png`), frame.toPNG());
   assert.deepEqual([...frame.toBitmap().subarray(0, 4)], expectedPixel,
     'main widget must paint the requested background');
+}
+
+async function capturePopup(contents, pid, name) {
+  if (!captureHostedPopup || !outputDirectory) return;
+  await waitForPaint(contents);
+  execFileSync(probe, [String(pid), path.join(outputDirectory, name)],
+    { windowsHide: true, timeout: 3000 });
 }
 
 function popupCount(pid) {
@@ -177,12 +206,14 @@ app.whenReady().then(async () => {
   const actualDesktop = execFileSync(probe, ['--desktop'],
     { windowsHide: true, timeout: 3000, encoding: 'utf8' }).trim();
   assert.equal(actualDesktop, expectedDesktop, 'native probe is not on the owned desktop');
+  captureHostedPopup = hostedRunner && actualDesktop === 'Default';
   const contents = await createWindow();
   const pid = contents.getProcessId();
   const shown = ([total, visible]) => total === 1 && visible === 1;
   const closed = ([total]) => total === 0;
   await open(contents, 1);
   await eventually(() => popupCount(pid), shown, 'normal popup never became visible');
+  await capturePopup(contents, pid, 'popup-first.png');
   await contents.executeJavaScript('window.removeSelect()');
   await eventually(() => popupCount(pid), closed, 'normal popup did not close');
   await contents.executeJavaScript("document.body.style.backgroundColor = 'rgb(171, 45, 67)'");
@@ -190,6 +221,7 @@ app.whenReady().then(async () => {
 
   await open(contents, 2);
   await eventually(() => popupCount(pid), shown, 'popup did not reopen');
+  await capturePopup(contents, pid, 'popup-reopened.png');
   window.destroy();
   await eventually(() => popupCount(pid), closed, 'owner teardown left a native popup behind');
   await createWindow();
