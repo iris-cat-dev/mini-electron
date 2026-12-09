@@ -8,6 +8,30 @@ Each record applies only to its stated source layout, runtime, platform and
 workload. Older records migrated from the root README are not evidence of a new
 verification run. Release-specific evidence is in [release notes](RELEASES.md).
 
+## Windows popup widget lifetime source candidate (2026-12-09)
+
+The source repair in `986c641ab` retains popup widget hosts through Blink shutdown
+and stops queued drawing work from using a disconnected host. This candidate has
+not completed native-runtime qualification and is not a released Windows fix.
+The normal-use fixture and its isolation requirements are documented in
+[development](DEVELOPMENT.md#windows-popup-widget-lifetime).
+
+| Check | Observed result |
+| --- | --- |
+| Windows fixture JavaScript syntax | Passed. |
+| Read-only C# popup-probe compilation | Passed; the probe was not executed on the local input desktop. |
+| Windows source build, attempt 1 | Stopped on HTTP 503 from the pinned MarkupSafe archive endpoint. |
+| Windows source build, attempt 2 | Canceled by the hosted job's six-hour execution limit while building `v8_generated_1`; no runtime distribution was produced. |
+| Normal native popup acceptance | Skipped because the required candidate build failed. |
+| Blink GN unit regressions | Not run. |
+
+The [source build log](https://github.com/Charlie-chulong/mini-electron/actions/runs/48273908059)
+and [dependent native acceptance](https://github.com/Charlie-chulong/mini-electron/actions/runs/48310682818)
+record these outcomes. No dependency revision or checksum was relaxed.
+A complete `Release|x64` build and successful default/single-process popup
+acceptance, including inspection of the retained PNGs, are still required before
+qualifying this repair. These checks do not establish macOS or hardware-GPU results.
+
 ## macOS runtime 0.1.45 (2026-11-25)
 
 Built the Apple Silicon runtime from `b9c768257` and assembled it with
