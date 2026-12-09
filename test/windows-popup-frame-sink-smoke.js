@@ -1,7 +1,7 @@
 'use strict';
 
-// Run with a rebuilt Windows mini-electron on an isolated desktop. Input is
-// sent to the fixture's WebContents; the native probe only reads its HWNDs.
+// Run with a rebuilt Windows runtime on an owned non-input desktop or an
+// isolated GitHub-hosted Windows runner. Input targets only fixture WebContents.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -53,7 +53,19 @@ class PopupProbe {
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int capacity);
+  [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, uint length, out uint needed);
   static void Main(string[] args) {
+    if (args[0] == "--desktop") {
+      var desktop = new StringBuilder(256);
+      uint needed;
+      if (!GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 2, desktop, 512, out needed))
+        throw new System.ComponentModel.Win32Exception();
+      Console.WriteLine(desktop.ToString());
+      return;
+    }
     uint expected = UInt32.Parse(args[0]);
     int total = 0, visible = 0;
     if (!EnumWindows(delegate(IntPtr hwnd, IntPtr data) {
@@ -151,6 +163,16 @@ async function open(contents, attempt) {
 app.whenReady().then(async () => {
   assert.equal(process.platform, 'win32');
   compileProbe();
+  const expectedDesktop = process.env.MINI_POPUP_SMOKE_DESKTOP;
+  const hostedRunner = process.env.GITHUB_ACTIONS === 'true'
+    && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
+  assert.match(expectedDesktop || '', hostedRunner
+    ? /^(?:Default|OMPVerification_[0-9a-f]{32})$/
+    : /^OMPVerification_[0-9a-f]{32}$/,
+    'launch this smoke in an isolated Windows environment');
+  const actualDesktop = execFileSync(probe, ['--desktop'],
+    { windowsHide: true, timeout: 3000, encoding: 'utf8' }).trim();
+  assert.equal(actualDesktop, expectedDesktop, 'native probe is not on the owned desktop');
   const contents = await createWindow();
   const pid = contents.getProcessId();
   const shown = ([total, visible]) => total === 1 && visible === 1;
