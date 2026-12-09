@@ -118,16 +118,20 @@ async function createWindow() {
   });
   await window.loadURL(`data:text/html,${encodeURIComponent(html)}`);
   window.showInactive();
+  await expectBackground(contents, [157, 93, 53, 255]);
+  return contents;
+}
+
+async function expectBackground(contents, expectedPixel) {
   await contents.executeJavaScript(`new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('main widget paint deadline')), 5000);
     requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
   })`);
   const frame = await contents.capturePage();
-  assert.deepEqual([...frame.toBitmap().subarray(0, 4)], [157, 93, 53, 255],
-    'main widget must paint the fixture background');
   if (outputDirectory)
     fs.writeFileSync(path.join(outputDirectory, `main-${++captures}.png`), frame.toPNG());
-  return contents;
+  assert.deepEqual([...frame.toBitmap().subarray(0, 4)], expectedPixel,
+    'main widget must paint the requested background');
 }
 
 function popupCount(pid) {
@@ -181,6 +185,8 @@ app.whenReady().then(async () => {
   await eventually(() => popupCount(pid), shown, 'normal popup never became visible');
   await contents.executeJavaScript('window.removeSelect()');
   await eventually(() => popupCount(pid), closed, 'normal popup did not close');
+  await contents.executeJavaScript("document.body.style.backgroundColor = 'rgb(171, 45, 67)'");
+  await expectBackground(contents, [67, 45, 171, 255]);
 
   await open(contents, 2);
   await eventually(() => popupCount(pid), shown, 'popup did not reopen');
