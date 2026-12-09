@@ -691,6 +691,11 @@ void WidgetBase::RequestNewLayerTreeFrameSink(LayerTreeFrameSinkCallback callbac
     }
 }
 
+bool WidgetBase::HasLayerTreeFrameSinkHost() const
+{
+    return widget_host_.TryGet() != nullptr;
+}
+
 void WidgetBase::FinishRequestNewLayerTreeFrameSink(const KURL& url,
     mojo::PendingReceiver<viz::mojom::blink::CompositorFrameSink> compositor_frame_sink_receiver,
     mojo::PendingRemote<viz::mojom::blink::CompositorFrameSinkClient> compositor_frame_sink_client,
@@ -700,6 +705,19 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(const KURL& url,
     std::unique_ptr<cc::mojo_embedder::AsyncLayerTreeFrameSink::InitParams> params, LayerTreeFrameSinkCallback callback,
     scoped_refptr<gpu::GpuChannelHost> gpu_channel_host)
 {
+    // The LayerTreeView can detach or replace its delegate while the GPU
+    // channel is being established. Do not hand off pipes for that request.
+    if (callback.IsCancelled())
+        return;
+
+    // Mojo Lite resolves this remote to a same-sequence implementation, not
+    // a proxy. A rejected or closed pipe has no implementation to call.
+    auto* widget_host = widget_host_.TryGet();
+    if (!widget_host) {
+        std::move(callback).Run(nullptr, nullptr);
+        return;
+    }
+
 #if 0
     if (!gpu_channel_host) {
         // Wait and try again. We may hear that the compositing mode has switched
@@ -709,8 +727,8 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(const KURL& url,
     }
 #endif
     if (Platform::Current()->IsGpuCompositingDisabled()) {
-        widget_host_->CreateFrameSink(std::move(compositor_frame_sink_receiver), std::move(compositor_frame_sink_client));
-        widget_host_->RegisterRenderFrameMetadataObserver(
+        widget_host->CreateFrameSink(std::move(compositor_frame_sink_receiver), std::move(compositor_frame_sink_client));
+        widget_host->RegisterRenderFrameMetadataObserver(
             std::move(render_frame_metadata_observer_client_receiver), std::move(render_frame_metadata_observer_remote));
         std::move(callback).Run(
             std::make_unique<cc::mojo_embedder::AsyncLayerTreeFrameSink>(
@@ -770,9 +788,9 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(const KURL& url,
     if (Platform::Current()->IsSynchronousCompositingEnabledForAndroidWebView() && !is_embedded_) {
         // TODO(ericrk): Collapse with non-webview registration below.
         if (::features::IsUsingVizFrameSubmissionForWebView()) {
-            widget_host_->CreateFrameSink(std::move(compositor_frame_sink_receiver), std::move(compositor_frame_sink_client));
+            widget_host->CreateFrameSink(std::move(compositor_frame_sink_receiver), std::move(compositor_frame_sink_client));
         }
-        widget_host_->RegisterRenderFrameMetadataObserver(
+        widget_host->RegisterRenderFrameMetadataObserver(
             std::move(render_frame_metadata_observer_client_receiver), std::move(render_frame_metadata_observer_remote));
 
         std::move(callback).Run(
@@ -785,8 +803,8 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(const KURL& url,
         return;
     }
 #endif
-    widget_host_->CreateFrameSink(std::move(compositor_frame_sink_receiver), std::move(compositor_frame_sink_client));
-    widget_host_->RegisterRenderFrameMetadataObserver(
+    widget_host->CreateFrameSink(std::move(compositor_frame_sink_receiver), std::move(compositor_frame_sink_client));
+    widget_host->RegisterRenderFrameMetadataObserver(
         std::move(render_frame_metadata_observer_client_receiver), std::move(render_frame_metadata_observer_remote));
     params->gpu_memory_buffer_manager = gpu_memory_buffer_manager;
     std::move(callback).Run(std::make_unique<cc::mojo_embedder::AsyncLayerTreeFrameSink>(std::move(context_provider),
@@ -872,13 +890,17 @@ void WidgetBase::ScheduleAnimationForWebTests()
 
 std::unique_ptr<cc::RenderFrameMetadataObserver> WidgetBase::CreateRenderFrameObserver()
 {
+    auto* widget_host = widget_host_.TryGet();
+    if (!widget_host)
+        return nullptr;
+
     mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserver> render_frame_metadata_observer_remote;
     mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserverClient> render_frame_metadata_client_remote;
     mojo::PendingReceiver<cc::mojom::blink::RenderFrameMetadataObserverClient> render_frame_metadata_observer_client_receiver
         = render_frame_metadata_client_remote.InitWithNewPipeAndPassReceiver();
     auto render_frame_metadata_observer = std::make_unique<RenderFrameMetadataObserverImpl>(
         render_frame_metadata_observer_remote.InitWithNewPipeAndPassReceiver(), std::move(render_frame_metadata_client_remote));
-    widget_host_->RegisterRenderFrameMetadataObserver(
+    widget_host->RegisterRenderFrameMetadataObserver(
         std::move(render_frame_metadata_observer_client_receiver), std::move(render_frame_metadata_observer_remote));
     return render_frame_metadata_observer;
 }

@@ -46,6 +46,10 @@ public:
     // Requests a LayerTreeFrameSink to submit CompositorFrames to.
     virtual void RequestNewLayerTreeFrameSink(LayerTreeFrameSinkCallback callback) = 0;
 
+    // A missing host after failure is terminal for this delegate. GPU or
+    // context failures with a live host can still be retried.
+    virtual bool HasLayerTreeFrameSinkHost() const = 0;
+
     // Notifies that the draw commands for a committed frame have been issued.
     virtual void DidCommitAndDrawCompositorFrame() = 0;
 

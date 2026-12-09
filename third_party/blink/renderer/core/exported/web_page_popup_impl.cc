@@ -381,9 +381,13 @@ WebPagePopupImpl::WebPagePopupImpl(CrossVariantMojoAssociatedRemote<mojom::blink
     frame->ForceSynchronousDocumentInstall(AtomicString("text/html"), std::move(data));
 
     popup_owner_client_rect_ = popup_client_->OwnerElement().GetBoundingClientRect();
-    popup_widget_host_->ShowPopup(initial_rect_, GetAnchorRectInScreen(), WTF::BindOnce(&WebPagePopupImpl::DidShowPopup, WTF::Unretained(this)));
+    // An opener that has already detached can reject popup creation. The
+    // disconnected endpoint will close this popup through WidgetHostDisconnected.
+    if (auto* popup_host = popup_widget_host_.TryGet()) {
+        widget_base_->SetPendingWindowRect(initial_rect_);
+        popup_host->ShowPopup(initial_rect_, GetAnchorRectInScreen(), WTF::BindOnce(&WebPagePopupImpl::DidShowPopup, WTF::Unretained(this)));
+    }
     should_defer_setting_window_rect_ = false;
-    widget_base_->SetPendingWindowRect(initial_rect_);
 
     SetFocus(true);
 }
@@ -607,9 +611,10 @@ void WebPagePopupImpl::SetWindowRect(const gfx::Rect& rect_in_screen)
         EmulatedToScreenRect(window_rect);
 
     if (!should_defer_setting_window_rect_) {
-        widget_base_->SetPendingWindowRect(window_rect);
-        if (popup_widget_host_.TryGet())
-            popup_widget_host_->SetPopupBounds(window_rect, WTF::BindOnce(&WebPagePopupImpl::DidSetBounds, WTF::Unretained(this)));
+        if (auto* popup_host = popup_widget_host_.TryGet()) {
+            widget_base_->SetPendingWindowRect(window_rect);
+            popup_host->SetPopupBounds(window_rect, WTF::BindOnce(&WebPagePopupImpl::DidSetBounds, WTF::Unretained(this)));
+        }
     } else {
         initial_rect_ = window_rect;
     }
@@ -949,17 +954,16 @@ void WebPagePopupImpl::ClosePopup()
     // ClosePopup() is being run inside the same stack, and does not need to
     // request the browser to close the widget.
     const bool running_inside_close = closing_;
+    closing_ = true;
     if (!running_inside_close) {
         // Bounce through the browser to get it to close the RenderWidget, which
         // will Close() this object too. Only if we're not currently already
         // responding to the browser closing us though. We don't need to do a post
         // task like WebViewImpl::CloseWindowSoon does because we shouldn't be
         // executing javascript influencing this popup widget.
-        if (popup_widget_host_.TryGet())
-            popup_widget_host_->RequestClosePopup();
+        if (auto* popup_host = popup_widget_host_.TryGet())
+            popup_host->RequestClosePopup();
     }
-
-    closing_ = true;
 
     {
         // This function can be called in EventDispatchForbiddenScope for the main
@@ -971,6 +975,7 @@ void WebPagePopupImpl::ClosePopup()
         PagePopupController::From(*page_)->ClearPagePopupClient();
         DestroyPage();
     }
+    widget_base_->SetCompositorVisible(false);
 
     // Informs the client to drop any references to this popup as it will be
     // destroyed.

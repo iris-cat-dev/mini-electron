@@ -120,6 +120,7 @@ void LayerTreeView::Initialize(const cc::LayerTreeSettings& settings, scoped_ref
 void LayerTreeView::Disconnect()
 {
     DCHECK(delegate_);
+    weak_factory_for_delegate_.InvalidateWeakPtrs();
     // Drop compositor resources immediately, while keeping the compositor alive
     // until after this class is destroyed.
     layer_tree_host_->WaitForProtectedSequenceCompletion();
@@ -169,10 +170,11 @@ void LayerTreeView::ClearPreviousDelegateAndReattachIfNeeded(LayerTreeViewDelega
         // The frame sink request was buffered because it was made when the LTH
         // was invisible. It will be issued when the LTH is made visible.
         break;
+    case FrameSinkState::kHostDisconnected:
     case FrameSinkState::kRequestPending:
-        // If the request was pending, it targeted the previous delegate and we
-        // cancelled it by invalidating the weak pointers above. Re-issue it
-        // targeting the new delegate.
+        // The previous delegate's request was either invalidated above or
+        // rejected by its closed host. Re-issue it using the new delegate.
+        frame_sink_state_ = FrameSinkState::kRequestPending;
         DidFailToInitializeLayerTreeFrameSink();
         break;
     case FrameSinkState::kInitializing:
@@ -323,7 +325,7 @@ void LayerTreeView::UpdateCompositorScrollState(const cc::CompositorCommitData& 
 
 void LayerTreeView::RequestNewLayerTreeFrameSink()
 {
-    if (!delegate_)
+    if (!delegate_ || frame_sink_state_ == FrameSinkState::kHostDisconnected)
         return;
 
     CHECK(frame_sink_state_ == FrameSinkState::kNoFrameSink || frame_sink_state_ == FrameSinkState::kInitialized);
@@ -357,6 +359,11 @@ void LayerTreeView::DidFailToInitializeLayerTreeFrameSink()
 
     CHECK(frame_sink_state_ == FrameSinkState::kRequestBufferedInvisible || frame_sink_state_ == FrameSinkState::kInitializing
         || frame_sink_state_ == FrameSinkState::kRequestPending);
+
+    if (!delegate_->HasLayerTreeFrameSinkHost()) {
+        frame_sink_state_ = FrameSinkState::kHostDisconnected;
+        return;
+    }
 
     // When the RenderWidget is made hidden while an async request for a
     // LayerTreeFrameSink is being processed, then if it fails we would arrive

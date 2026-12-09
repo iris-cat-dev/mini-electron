@@ -146,6 +146,7 @@ public:
     void OnCommitRequested() override;
     void DidBeginMainFrame() override;
     void RequestNewLayerTreeFrameSink(LayerTreeFrameSinkCallback callback) override;
+    bool HasLayerTreeFrameSinkHost() const override;
     void DidCommitAndDrawCompositorFrame() override;
     void DidObserveFirstScrollDelay(base::TimeDelta first_scroll_delay, base::TimeTicks first_scroll_timestamp) override;
     void WillCommitCompositorFrame() override;
