@@ -92,9 +92,12 @@ class PopupProbe {
       if (total != 1 || visible != 1) { Console.WriteLine("waiting"); return; }
       Rect rect;
       if (!GetWindowRect(popup, out rect)) throw new System.ComponentModel.Win32Exception();
-      int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
-      int expectedWidth = Int32.Parse(args[2]);
-      if (Math.Abs(width - expectedWidth) > 4 || height < 20 || height > width) {
+      // Native window bounds can still include the host's initial surface.
+      // Sample only the fixture's two-option menu at the window origin.
+      int menuWidth = Int32.Parse(args[2]);
+      int width = Math.Min(rect.Right - rect.Left, menuWidth);
+      int height = Math.Min(rect.Bottom - rect.Top, (menuWidth * 50 + 65) / 130);
+      if (width < menuWidth - 4 || height < 20) {
         Console.WriteLine("waiting");
         return;
       }

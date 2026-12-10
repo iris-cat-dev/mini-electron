@@ -438,7 +438,7 @@ Prepare the following isolation before starting either process:
 - **Evidence**: Set `MINI_POPUP_SMOKE_OUTPUT` to an absolute owned output directory.
   The fixture saves each main-window PNG before checking its pixels.
   On an isolated GitHub-hosted runner's `Default` desktop it also captures the
-  fixture popup's screen rectangle on first open and reopen after detecting
+  fixture popup's option area on first open and reopen after detecting
   painted option text. Inspect those PNGs for both readable options.
   Screen capture is disabled on private desktops to avoid reading another desktop.
 
