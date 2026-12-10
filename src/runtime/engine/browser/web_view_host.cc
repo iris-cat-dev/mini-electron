@@ -1070,6 +1070,12 @@ void WebViewHost::draggableRegionsChanged(blink::WebVector<blink::WebDraggableRe
 void WebViewHost::onPaintUpdatedInUiThread(const HDC hdc, int x, int y, int cx, int cy)
 {
 #if defined(OS_WIN)
+    if (m_isPopupWidgetMode && m_hWnd) {
+        // The popup compositor can publish its bitmap before it has a native
+        // target. Paint through the current HWND on the UI thread.
+        const RECT damage = { x, y, x + cx, y + cy };
+        ::InvalidateRect(m_hWnd, &damage, FALSE);
+    }
     mini_electron_paint_updated_callback paintUpdatedCallback = getClosure().m_PaintUpdatedCallback;
     if (paintUpdatedCallback) {
         paintUpdatedCallback(getWebviewHandle(), getClosure().m_PaintUpdatedParam, (const HDC)m_surface, x, y, cx, cy);
