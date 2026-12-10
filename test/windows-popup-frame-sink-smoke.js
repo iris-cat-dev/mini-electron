@@ -32,13 +32,17 @@ function finish(error) {
   if (settled) return;
   settled = true;
   clearTimeout(watchdog);
+  if (error) fs.writeSync(2, `${error.stack || error}\nFixture files: ${temporary}\n`);
   if (window && !window.isDestroyed()) window.destroy();
   if (!error) {
-    try { fs.rmSync(temporary, { recursive: true, force: true }); }
-    catch (cleanupError) { error = cleanupError; }
+    try {
+      fs.rmSync(temporary, { recursive: true, force: true });
+      fs.writeSync(1, 'PASS: popup show, dismissal, reopen, owner teardown and replacement\n');
+    } catch (cleanupError) {
+      error = cleanupError;
+      fs.writeSync(2, `${error.stack || error}\nFixture files: ${temporary}\n`);
+    }
   }
-  if (error) fs.writeSync(2, `${error.stack || error}\nFixture files: ${temporary}\n`);
-  else fs.writeSync(1, 'PASS: popup show, dismissal, reopen, owner teardown and replacement\n');
   app.exit(error ? 1 : 0);
 }
 
@@ -130,10 +134,11 @@ class PopupProbe {
     { windowsHide: true, timeout: 30000 });
 }
 
+const selectWidth = 130;
 const html = `<!doctype html><meta charset=utf-8>
 <style>body { margin: 0; background: rgb(53, 93, 157) }
 button { position: absolute; top: 12px; left: 12px; width: 100px; height: 44px }
-select { position: absolute; top: 100px; left: 12px; width: 130px }</style>
+select { position: absolute; top: 100px; left: 12px; width: ${selectWidth}px }</style>
 <button>Open</button>
 <script>
   window.attempts = [];
@@ -181,10 +186,8 @@ async function expectBackground(contents, expectedPixel) {
     'main widget must paint the requested background');
 }
 
-async function capturePopup(contents, pid, name) {
+async function capturePopup(pid, name, width) {
   if (!captureHostedPopup || !outputDirectory) return;
-  const width = await contents.executeJavaScript(
-    "Math.round(document.querySelector('select').getBoundingClientRect().width * devicePixelRatio)");
   await eventually(() => execFileSync(probe,
     [String(pid), path.join(outputDirectory, name), String(width)],
     { windowsHide: true, timeout: 3000, encoding: 'utf8' }).trim(),
@@ -212,13 +215,15 @@ async function open(contents, attempt) {
   const point = await contents.executeJavaScript(`(() => {
     const rect = document.querySelector('button').getBoundingClientRect();
     return { x: Math.round((rect.left + rect.width / 2) * devicePixelRatio),
-      y: Math.round((rect.top + rect.height / 2) * devicePixelRatio) };
+      y: Math.round((rect.top + rect.height / 2) * devicePixelRatio),
+      scale: devicePixelRatio };
   })()`);
   for (const type of ['mouseDown', 'mouseUp'])
-    contents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
+    contents.sendInputEvent({ type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
   const attempts = await eventually(() => contents.executeJavaScript('window.attempts'),
     values => values.length === attempt, `trusted picker click ${attempt} did not arrive`);
   assert.equal(attempts.at(-1), 'ok', `picker attempt ${attempt}`);
+  return Math.round(selectWidth * point.scale);
 }
 
 app.whenReady().then(async () => {
@@ -239,17 +244,17 @@ app.whenReady().then(async () => {
   const pid = contents.getProcessId();
   const shown = ([total, visible]) => total === 1 && visible === 1;
   const closed = ([total]) => total === 0;
-  await open(contents, 1);
+  const firstWidth = await open(contents, 1);
   await eventually(() => popupCount(pid), shown, 'normal popup never became visible');
-  await capturePopup(contents, pid, 'popup-first.png');
+  await capturePopup(pid, 'popup-first.png', firstWidth);
   await contents.executeJavaScript('window.removeSelect()');
   await eventually(() => popupCount(pid), closed, 'normal popup did not close');
   await contents.executeJavaScript("document.body.style.backgroundColor = 'rgb(171, 45, 67)'");
   await expectBackground(contents, [67, 45, 171, 255]);
 
-  await open(contents, 2);
+  const reopenedWidth = await open(contents, 2);
   await eventually(() => popupCount(pid), shown, 'popup did not reopen');
-  await capturePopup(contents, pid, 'popup-reopened.png');
+  await capturePopup(pid, 'popup-reopened.png', reopenedWidth);
   window.destroy();
   await eventually(() => popupCount(pid), closed, 'owner teardown left a native popup behind');
   await createWindow();
