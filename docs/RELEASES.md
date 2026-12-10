@@ -6,6 +6,28 @@
 
 These are historical release and verification records, not a claim that every platform ships every change. npm installer and native runtime versions are independent. See [installation](INSTALLATION.md) and [publishing](RELEASING.md).
 
+### Windows runtime 0.1.50 — native select popup shutdown
+
+Published [v0.1.50](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.50)
+from [`b157348f`](https://github.com/iris-cat-dev/mini-electron/commit/b157348f548f660c1aed1d9c690efd14cd6b2e91).
+Closing a native HTML select popup now retains its widget host until Blink
+finishes teardown, drops stale resize work, and stops frame-sink work against
+disconnected endpoints ([#10](https://github.com/iris-cat-dev/mini-electron/issues/10)).
+Software-composited popups repaint from their published bitmap.
+
+The default sandboxed lifecycle and both readable option captures passed on
+the [Windows hosted runner](https://github.com/iris-cat-dev/mini-electron/actions/runs/48592096334).
+The same executable passed the single-process lifecycle locally and in an
+[earlier hosted run](https://github.com/iris-cat-dev/mini-electron/actions/runs/48589320545);
+later hosted single-process runs with stricter capture timed out. GPU
+presentation was not qualified. Packaged native SQLite, async context, broker
+storage, and software compositor diagnostics passed.
+
+All four published assets matched the assembled digests. The public Windows
+channel selected `0.1.50`, and the local OMP Desktop development dependency
+updated through that channel and ran the matching executable (ABI `134`).
+The macOS channel and npm installer are unchanged.
+
 ### Windows runtime 0.1.49 — maximized window sizing
 
 Frameless windows without an explicit maximum size no longer keep an outdated
