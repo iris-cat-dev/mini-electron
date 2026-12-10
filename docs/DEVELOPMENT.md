@@ -397,6 +397,52 @@ results, actual OS exits, and cancellation cleanup, not profiler mocks.
 See [macOS policy and privacy](MACOS.md#renderer-memory-pressure-and-local-pre-oom-diagnostics)
 and [the packaged-runtime record](VERIFICATION.md#macos-runtime-0129-2026-10-30).
 
+## Windows popup widget lifetime
+
+Native HTML select menus must finish closing their Blink widget before releasing
+`WidgetHost`, the browser-side endpoint used to obtain a drawing surface. Closing
+a popup asks Blink to shut down first; native-window destruction uses the same
+handoff. A queued drawing request for a detached delegate is discarded. A live
+request whose host has disconnected reports failure once and stops retrying that
+endpoint; attaching a replacement delegate enables drawing requests again.
+
+`test/windows-popup-frame-sink-smoke.js` checks ordinary menu use against a
+rebuilt runtime. It sends trusted input only to the fixture's `WebContents` and
+uses a read-only Win32 probe to count that renderer's native popup windows.
+
+| Scenario | Observable result |
+| --- | --- |
+| Create the main window | Captured pixels match the requested blue background. |
+| Open and dismiss a select menu | One visible native popup appears, then no popup window remains. |
+| Change the background after dismissal | Captured pixels match the new red background. |
+| Reopen the menu and destroy its owner | The popup closes; a replacement window paints correctly. |
+
+Run the fixture in both the default sandboxed process mode and
+`--single-process`, with `--disable-gpu` for the software-rendering check.
+Prepare the following isolation before starting either process:
+
+- **Distribution**: Copy the complete rebuilt runtime to a uniquely owned directory.
+  Stage the fixture as `resources/app/main.js` with a unique package name before
+  startup; never stage it into an installed application.
+- **Profile**: Give the child isolated `USERPROFILE`, `HOME`, `APPDATA`,
+  `LOCALAPPDATA`, `TEMP` and `TMP` directories. Pass only required system and
+  fixture environment variables, not credentials or proxy settings.
+- **Desktop**: Set `MINI_POPUP_SMOKE_DESKTOP` to the actual owned desktop name.
+  The fixture accepts `OMPVerification_` followed by 32 lowercase hexadecimal
+  characters. It accepts `Default` only on an isolated GitHub-hosted Windows
+  runner, and checks the actual desktop before creating its window.
+- **Evidence**: Set `MINI_POPUP_SMOKE_OUTPUT` to an absolute owned output directory.
+  The fixture saves each main-window PNG before checking its pixels.
+  On an isolated GitHub-hosted runner's `Default` desktop it also captures the
+  fixture popup's screen rectangle on first open and reopen. Inspect those PNGs
+  for readable options; a visible native window alone could still be blank.
+  Screen capture is disabled on private desktops to avoid reading another desktop.
+
+This normal-use smoke is not a stress reproducer. Its software-rendered captures
+do not qualify physical input, GPU presentation, macOS, or full Desktop startup.
+The LayerTreeView unit regressions separately cover detached callbacks,
+host-disconnected terminal state, and replacement-delegate recovery.
+
 ## Trusted single-process UI mode
 
 Source builds support an opt-in mode for packaged or otherwise trusted UI.

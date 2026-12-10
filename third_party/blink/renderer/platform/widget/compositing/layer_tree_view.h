@@ -150,7 +150,7 @@ private:
     raw_ptr<LayerTreeViewDelegate> delegate_;
     std::unique_ptr<cc::LayerTreeHost> layer_tree_host_;
 
-    enum class FrameSinkState { kNoFrameSink, kRequestBufferedInvisible, kRequestPending, kInitializing, kInitialized };
+    enum class FrameSinkState { kNoFrameSink, kRequestBufferedInvisible, kRequestPending, kInitializing, kInitialized, kHostDisconnected };
     FrameSinkState frame_sink_state_ = FrameSinkState::kNoFrameSink;
 
     base::circular_deque<std::pair<uint32_t, std::vector<base::OnceCallback<void(const viz::FrameTimingDetails&)>>>> presentation_callbacks_;

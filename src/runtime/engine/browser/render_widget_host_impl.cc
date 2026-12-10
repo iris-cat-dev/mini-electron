@@ -222,9 +222,9 @@ void RenderWidgetHostImpl::bindPopupWidget(::mojo::PendingAssociatedReceiver<::b
     m_blinkWidgetHostReceiver.Bind(std::move(blinkWidgetHost));
     m_blinkWidget.Bind(std::move(blinkWidget));
 
-    //m_popupWidgetHost.set_disconnect_handler(base::BindOnce(&RenderWidgetHostImpl::onClientConnectionLost, base::Unretained(this)));
-    m_blinkWidgetHostReceiver.set_disconnect_handler(base::BindOnce(&RenderWidgetHostImpl::onClientConnectionLost, base::Unretained(this)));
-    //m_blinkWidget.set_disconnect_handler(base::BindOnce(&RenderWidgetHostImpl::onClientConnectionLost, base::Unretained(this)));
+    // The renderer drops its WidgetHost remote after shutting down WidgetBase.
+    // Only then can we release the native popup and its compositor resources.
+    m_blinkWidgetHostReceiver.set_disconnect_handler(base::BindOnce(&RenderWidgetHostImpl::onClientConnectionLost, m_weakPtr.GetWeakPtr()));
 
     initVisualProperties();
 }
@@ -390,6 +390,11 @@ void RenderWidgetHostImpl::SelectionBoundsChanged(const gfx::Rect& anchor_rect,
 
 void RenderWidgetHostImpl::onClientConnectionLost()
 {
+    m_popupState = kRequestClosePopup;
+    m_popupWidgetHost.reset();
+    m_blinkWidgetHostReceiver.reset();
+    m_blinkWidget.reset();
+
     const int64_t id = m_engineWebView->getId();
     ThreadCall::callUiThreadAsync(FROM_HERE, [id] {
         auto* webview = static_cast<WebViewHost*>(common::LiveIdDetect::getWebViewIds()->getPtr(id));
@@ -408,11 +413,10 @@ void RenderWidgetHostImpl::RequestClosePopup()
     if (kRequestClosePopup == m_popupState)
         return;
     m_popupState = kRequestClosePopup;
-    // WidgetHost disconnection completes WebPagePopupImpl::ClosePopup.
+    // Closing PopupWidgetHost asks Blink to close the page popup asynchronously.
+    // Keep WidgetHost and Widget paired until Blink drops WidgetHost; compositor
+    // work already queued for the popup can run before the close notification.
     m_popupWidgetHost.reset();
-    m_blinkWidgetHostReceiver.reset();
-    m_blinkWidget.reset();
-    onClientConnectionLost();
 }
 
 void RenderWidgetHostImpl::ShowPopup(const ::gfx::Rect& initialRect, const ::gfx::Rect& anchor_rect, ShowPopupCallback callback)

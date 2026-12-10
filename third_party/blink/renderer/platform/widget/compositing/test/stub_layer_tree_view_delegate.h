@@ -23,6 +23,7 @@ public:
     void RequestNewLayerTreeFrameSink(LayerTreeFrameSinkCallback callback) override
     {
     }
+    bool HasLayerTreeFrameSinkHost() const override { return true; }
     void ApplyViewportChanges(const cc::ApplyViewportChangesArgs& args) override
     {
     }

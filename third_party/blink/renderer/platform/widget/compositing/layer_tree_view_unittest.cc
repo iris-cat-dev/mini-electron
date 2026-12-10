@@ -458,7 +458,18 @@ protected:
             if (service_frame_sink_request_) {
                 auto context_provider = viz::TestContextProvider::Create();
                 std::move(callback).Run(cc::FakeLayerTreeFrameSink::Create3d(std::move(context_provider)), nullptr);
+            } else {
+                pending_frame_sink_request_ = std::move(callback);
             }
+        }
+
+        bool HasLayerTreeFrameSinkHost() const override { return host_connected_; }
+
+        void set_host_disconnected() { host_connected_ = false; }
+
+        LayerTreeFrameSinkCallback TakePendingFrameSinkRequest()
+        {
+            return std::move(pending_frame_sink_request_);
         }
 
         void OnDeferCommitsChanged(bool defer_status, cc::PaintHoldingReason reason, std::optional<cc::PaintHoldingCommitTrigger> trigger) override
@@ -507,6 +518,8 @@ protected:
         bool did_request_frame_sink_ = false;
         bool did_request_frame_observer_ = false;
         bool service_frame_sink_request_ = false;
+        bool host_connected_ = true;
+        LayerTreeFrameSinkCallback pending_frame_sink_request_;
         bool commit_defer_status_ = false;
         std::optional<cc::PaintHoldingCommitTrigger> last_paint_holding_trigger_;
     };
@@ -604,6 +617,38 @@ TEST_F(LayerTreeViewDelegateChangeTest, RequestPendingBeforeSwap)
     EXPECT_FALSE(old_layer_tree_view_delegate_.GetAndResetDidRequestFrameSink());
     EXPECT_TRUE(new_layer_tree_view_delegate_.GetAndResetDidRequestFrameSink());
     EXPECT_FALSE(new_layer_tree_view_delegate_.GetAndResetDidRequestFrameObserver());
+}
+
+TEST_F(LayerTreeViewDelegateChangeTest, DisconnectCancelsPendingFrameSink)
+{
+    layer_tree_view_.RequestNewLayerTreeFrameSink();
+    auto completion = old_layer_tree_view_delegate_.TakePendingFrameSinkRequest();
+    ASSERT_TRUE(completion);
+    EXPECT_FALSE(completion.IsCancelled());
+
+    layer_tree_view_.Disconnect();
+    EXPECT_TRUE(completion.IsCancelled());
+    std::move(completion).Run(nullptr, nullptr);
+    base::RunLoop().RunUntilIdle();
+}
+
+TEST_F(LayerTreeViewDelegateChangeTest, DisconnectedHostDoesNotRetryUntilDelegateChanges)
+{
+    layer_tree_view_.RequestNewLayerTreeFrameSink();
+    ASSERT_TRUE(old_layer_tree_view_delegate_.GetAndResetDidRequestFrameSink());
+    auto completion = old_layer_tree_view_delegate_.TakePendingFrameSinkRequest();
+    ASSERT_TRUE(completion);
+
+    old_layer_tree_view_delegate_.set_host_disconnected();
+    std::move(completion).Run(nullptr, nullptr);
+    base::RunLoop().RunUntilIdle();
+    EXPECT_FALSE(old_layer_tree_view_delegate_.GetAndResetDidRequestFrameSink());
+    layer_tree_view_.RequestNewLayerTreeFrameSink();
+    EXPECT_FALSE(old_layer_tree_view_delegate_.GetAndResetDidRequestFrameSink());
+
+    SwapDelegate();
+    base::RunLoop().RunUntilIdle();
+    EXPECT_TRUE(new_layer_tree_view_delegate_.GetAndResetDidRequestFrameSink());
 }
 
 TEST_F(LayerTreeViewDelegateChangeTest, SwapDuringFrameSinkInitialization)

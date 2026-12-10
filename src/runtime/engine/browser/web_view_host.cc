@@ -755,6 +755,18 @@ LRESULT WebViewHost::windowProcImpl(HWND hWnd, UINT message, WPARAM wParam, LPAR
 
     case WM_NCDESTROY:
         clearUiHwnd(hWnd, (UINT_PTR)this);
+        if (m_isPopupWidgetMode) {
+            // Native or owner-window teardown can arrive before Blink closes
+            // the popup. Retire this HWND, but keep the host alive until the
+            // WidgetHost disconnect acknowledges Blink shutdown.
+            m_hWnd = nullptr;
+            if (m_state < kPageDestroying) {
+                ThreadCall::callBlinkThreadAsyncWithValid(FROM_HERE, getWebviewHandle(), [](WebViewHost* webview) {
+                    webview->m_renderWidgetHostImpl->RequestClosePopup();
+                });
+            }
+            break;
+        }
         m_state = kPageDestroying;
         mini_electron_destroy_web_view_impl(getWebviewHandle());
         break;
