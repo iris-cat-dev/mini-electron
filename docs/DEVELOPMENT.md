@@ -406,6 +406,9 @@ handoff. Once closing begins, pending size updates no longer target the popup
 widget. A queued drawing request for a detached delegate is discarded. A live
 request whose host has disconnected reports failure once and stops retrying that
 endpoint; attaching a replacement delegate enables drawing requests again.
+On Windows, a published software frame invalidates its damaged popup area so the
+native window paints from the completed bitmap, even if it did not exist when
+the compositor was created.
 
 `test/windows-popup-frame-sink-smoke.js` checks ordinary menu use against a
 rebuilt runtime. It sends trusted input only to the fixture's `WebContents` and
@@ -435,8 +438,8 @@ Prepare the following isolation before starting either process:
 - **Evidence**: Set `MINI_POPUP_SMOKE_OUTPUT` to an absolute owned output directory.
   The fixture saves each main-window PNG before checking its pixels.
   On an isolated GitHub-hosted runner's `Default` desktop it also captures the
-  fixture popup's screen rectangle on first open and reopen. Inspect those PNGs
-  for readable options; a visible native window alone could still be blank.
+  fixture popup's screen rectangle on first open and reopen after detecting
+  painted option text. Inspect those PNGs for both readable options.
   Screen capture is disabled on private desktops to avoid reading another desktop.
 
 This normal-use smoke is not a stress reproducer. Its software-rendered captures

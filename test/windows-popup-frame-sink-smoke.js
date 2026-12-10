@@ -88,15 +88,37 @@ class PopupProbe {
       }
       return true;
     }, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
-    if (args.Length == 2) {
-      if (total != 1 || visible != 1) throw new Exception("Expected exactly one visible fixture popup");
+    if (args.Length == 3) {
+      if (total != 1 || visible != 1) { Console.WriteLine("waiting"); return; }
       Rect rect;
       if (!GetWindowRect(popup, out rect)) throw new System.ComponentModel.Win32Exception();
-      using (var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top))
+      int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
+      int expectedWidth = Int32.Parse(args[2]);
+      if (Math.Abs(width - expectedWidth) > 4 || height < 20 || height > width) {
+        Console.WriteLine("waiting");
+        return;
+      }
+      using (var bitmap = new Bitmap(width, height))
       using (var graphics = Graphics.FromImage(bitmap)) {
         graphics.CopyFromScreen(rect.Left, rect.Top, 0, 0, bitmap.Size, CopyPixelOperation.SourceCopy);
-        bitmap.Save(args[1], ImageFormat.Png);
+        // The unselected second option uses dark text on a light row. Ignore
+        // the border and wait for actual content, not just a visible HWND.
+        int ink = 0, paper = 0;
+        for (int y = height / 2 + 2; y < height - 3; ++y) {
+          for (int x = 3; x < width / 2; ++x) {
+            var pixel = bitmap.GetPixel(x, y);
+            if (pixel.R < 64 && pixel.G < 64 && pixel.B < 64) ink++;
+            if (pixel.R > 224 && pixel.G > 224 && pixel.B > 224) paper++;
+          }
+        }
+        if (ink >= 4 && paper >= 4) {
+          bitmap.Save(args[1], ImageFormat.Png);
+          Console.WriteLine("painted");
+          return;
+        }
       }
+      Console.WriteLine("waiting");
+      return;
     }
     Console.WriteLine("{0},{1}", total, visible);
   }
@@ -158,9 +180,12 @@ async function expectBackground(contents, expectedPixel) {
 
 async function capturePopup(contents, pid, name) {
   if (!captureHostedPopup || !outputDirectory) return;
-  await waitForPaint(contents);
-  execFileSync(probe, [String(pid), path.join(outputDirectory, name)],
-    { windowsHide: true, timeout: 3000 });
+  const width = await contents.executeJavaScript(
+    "Math.round(document.querySelector('select').getBoundingClientRect().width * devicePixelRatio)");
+  await eventually(() => execFileSync(probe,
+    [String(pid), path.join(outputDirectory, name), String(width)],
+    { windowsHide: true, timeout: 3000, encoding: 'utf8' }).trim(),
+  state => state === 'painted', `${name}: popup options were not painted`);
 }
 
 function popupCount(pid) {
