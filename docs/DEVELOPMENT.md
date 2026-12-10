@@ -402,7 +402,8 @@ and [the packaged-runtime record](VERIFICATION.md#macos-runtime-0129-2026-10-30)
 Native HTML select menus must finish closing their Blink widget before releasing
 `WidgetHost`, the browser-side endpoint used to obtain a drawing surface. Closing
 a popup asks Blink to shut down first; native-window destruction uses the same
-handoff. A queued drawing request for a detached delegate is discarded. A live
+handoff. Once closing begins, pending size updates no longer target the popup
+widget. A queued drawing request for a detached delegate is discarded. A live
 request whose host has disconnected reports failure once and stops retrying that
 endpoint; attaching a replacement delegate enables drawing requests again.
 

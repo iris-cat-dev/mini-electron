@@ -227,7 +227,7 @@ public:
 
     bool isAllowResize() const
     {
-        return m_allowResize;
+        return m_allowResize && m_popupState != kRequestClosePopup;
     }
     void allowResize();
     void disallowResize()
