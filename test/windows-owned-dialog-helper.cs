@@ -3,7 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 internal static class OwnedDialogHelper {
@@ -38,14 +40,37 @@ internal static class OwnedDialogHelper {
         }, IntPtr.Zero);
         return result;
     }
+    // An owned synchronous picker blocks the runtime, so arm its action
+    // before opening it and let this separate process wait for the HWND.
+    private static IntPtr WaitForDialog(uint pid, string title) {
+        var elapsed = Stopwatch.StartNew();
+        while (elapsed.ElapsedMilliseconds < 7000) {
+            IntPtr match = IntPtr.Zero;
+            EnumWindows((window, data) => {
+                uint process; GetWindowThreadProcessId(window, out process);
+                if (process != pid || !IsWindowVisible(window)
+                    || Text(window, true) != "#32770" || Text(window, false) != title)
+                    return true;
+                match = window;
+                return false;
+            }, IntPtr.Zero);
+            if (match != IntPtr.Zero) return match;
+            Thread.Sleep(25);
+        }
+        throw new TimeoutException("Owned native dialog did not appear: " + title);
+    }
     private static object Execute(Dictionary<string, object> command) {
         string action = Convert.ToString(command["action"]);
         if (action == "dialogs") return Dialogs(Convert.ToInt32(command["pid"]));
         if (action == "cancel" || action == "accept") {
-            IntPtr window = new IntPtr(Int64.Parse(Convert.ToString(command["hwnd"])));
+            uint expectedPid = Convert.ToUInt32(command["pid"]);
+            string title = Convert.ToString(command["title"]);
+            object hwnd;
+            IntPtr window = command.TryGetValue("hwnd", out hwnd)
+                ? new IntPtr(Int64.Parse(Convert.ToString(hwnd)))
+                : WaitForDialog(expectedPid, title);
             uint pid; GetWindowThreadProcessId(window, out pid);
-            if (pid != Convert.ToUInt32(command["pid"]) || Text(window, true) != "#32770"
-                || Text(window, false) != Convert.ToString(command["title"]))
+            if (pid != expectedPid || Text(window, true) != "#32770" || Text(window, false) != title)
                 throw new InvalidOperationException("Refusing to control a non-fixture dialog");
             if (action == "accept") {
                 IntPtr edit = IntPtr.Zero;

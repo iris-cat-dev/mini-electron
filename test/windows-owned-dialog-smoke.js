@@ -131,7 +131,7 @@ async function finish(error) {
   for (const window of windows) if (!window.isDestroyed()) window.destroy();
   if (driver) { try { await driver.close(); } catch (cleanup) { error = error || cleanup; } }
   if (error) console.error(error.stack || error);
-  else console.log('PASS: Windows owned async open/save lifecycle, exact HWND, Node progress and native acceptance/cancel');
+  else console.log('PASS: Windows owned open/save lifecycle, exact HWND, Node progress and native acceptance/cancel');
   app.exit(error ? 1 : 0);
 }
 async function run(name, body) {
@@ -239,5 +239,17 @@ app.whenReady().then(async () => {
     assert.equal(path.resolve(save ? result.filePath : result.filePaths[0]), path.resolve(file));
     await absent(name); window.destroy();
   });
-  if (selected) assert.ok(['binding', 'destroyed-owner', 'close', 'destroy', 'queued-close', 'queued-destroy', 'reentrant', 'no-owner', 'accept-save', 'accept-open'].includes(selected), 'unknown MINI_OWNED_DIALOG_CASE');
+  await run('save-sync', async () => {
+    const window = owner('save-sync-owner');
+    const file = path.join(temporary, 'saved 图像 café.png');
+    for (const accept of [true, false]) {
+      const name = title(accept ? 'sync-accept' : 'sync-cancel');
+      const completion = native(accept ? 'accept' : 'cancel', { title: name, path: file });
+      const result = dialog.showSaveDialogSync(window, { title: name, defaultPath: file });
+      await completion;
+      assert.equal(result, accept ? file : undefined);
+    }
+    window.destroy();
+  });
+  if (selected) assert.ok(['binding', 'destroyed-owner', 'close', 'destroy', 'queued-close', 'queued-destroy', 'reentrant', 'no-owner', 'accept-save', 'accept-open', 'save-sync'].includes(selected), 'unknown MINI_OWNED_DIALOG_CASE');
 }).then(() => finish(), finish);

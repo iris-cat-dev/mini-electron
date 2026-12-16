@@ -585,7 +585,9 @@ the owner cancels queued and visible dialogs and settles each operation once.
 Native cancellation runs on the dialog's COM STA, while V8 callbacks remain on
 the UI thread and are invalidated before shutdown disposes the isolate. Calls
 without an owner remain asynchronous, and synchronous file dialogs retain their
-blocking semantics. Existing native file options/results are unchanged.
+blocking semantics. `showOpenDialogSync()` returns a list of selected paths;
+`showSaveDialogSync()` returns one path string, or `undefined` on cancellation.
+The default image-download picker forwards that string to `DownloadItem.setSavePath()`.
 
 Run the isolated protocol and native-dialog regressions against a fresh build:
 
@@ -597,6 +599,8 @@ node test/windows-owned-dialog-smoke.js --runtime out/windows-x64/mini-electron.
 
 The dialog regression requires an interactive desktop and the system .NET
 Framework C# compiler. Its helper inspects/controls only fixture PID/HWNDs.
+Use `--case save-sync` to verify the single-path result and cancellation with
+the real Windows save dialog, including a Unicode filename.
 The launchers clear inherited `ELECTRON_RUN_AS_NODE`, use unique application names
 and fresh migration-marked profiles, and redirect runtime paths before creating
 sessions/windows. Windows known-folder environment variables remain intact:

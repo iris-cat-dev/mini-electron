@@ -498,8 +498,13 @@ public:
             return;
         }
         if (!canceled) {
-            args.GetReturnValue().Set(
-                gin_helper::Converter<base::Value::List>::ToV8(isolate, state->paths));
+            if (isOpenOrSave) {
+                args.GetReturnValue().Set(
+                    gin_helper::Converter<base::Value::List>::ToV8(isolate, state->paths));
+            } else if (!state->paths.empty()) {
+                args.GetReturnValue().Set(
+                    gin_helper::StringToV8(isolate, state->paths.front().GetString()));
+            }
         }
     }
 
