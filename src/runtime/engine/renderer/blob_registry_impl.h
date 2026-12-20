@@ -9,6 +9,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include <map>
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include "base/memory/scoped_refptr.h"
 namespace blink { class BlobDataHandle; }
@@ -20,13 +21,16 @@ class BlobURLStoreImpl;
 class DataElementImpl;
 scoped_refptr<blink::BlobDataHandle> CreateOwnedBytesBlob(
     std::vector<uint8_t> bytes, const WTF::String& content_type);
+scoped_refptr<blink::BlobDataHandle> CreateUnavailableBlob(
+    uint64_t size, const WTF::String& content_type);
 
 class BlobEntry {
 public:
     BlobEntry(::mojo::PendingReceiver<::blink::mojom::blink::Blob> blob, const std::string& uuid, const std::string& contentType,
         const std::string& contentDisposition, WTF::Vector<::blink::mojom::blink::DataElementPtr> elements);
     BlobEntry(::mojo::PendingReceiver<::blink::mojom::blink::Blob> blob,
-        const std::string& uuid, const std::string& content_type, std::vector<uint8_t> bytes);
+        const std::string& uuid, const std::string& content_type,
+        std::optional<std::vector<uint8_t>> bytes);
     ~BlobEntry();
     bool isValid() const { return m_valid; }
 
@@ -37,6 +41,7 @@ public:
 
     //BlobReceiver* m_blob;
     bool m_valid = false;
+    bool m_payloadUnavailable = false;
     int m_blobReceiverRefCount = 0;
     std::string m_uuid;
     std::string m_contentType;

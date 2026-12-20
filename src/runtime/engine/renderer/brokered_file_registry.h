@@ -31,6 +31,9 @@ void RegisterBrokeredFile(const std::string& broker_url,
     const std::string& display_name, std::vector<uint8_t> bytes,
     std::string authorized_path = {}, uint64_t authorized_frame_id = 0,
     bool is_directory = false);
+void RegisterBrokeredPath(const std::string& broker_url,
+    std::string authorized_path, uint64_t frame_id, uint64_t size,
+    const WTF::String& content_type);
 blink::FileList* CreateBrokeredFileList(
     const WTF::Vector<WTF::String>& broker_urls);
 const blink::RawData* FindBrokeredFileBytes(

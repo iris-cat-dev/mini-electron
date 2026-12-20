@@ -97,11 +97,13 @@ public:
     base::Value::List authorizeSelectedFiles(int contentsId,
         uint64_t frame_id, uint64_t frame_generation,
         const std::vector<std::string>& paths, std::string* error);
-    // Authorizes direct native drag selections without traversing directories.
-    // Regular files receive read tokens; directories expose metadata only.
+    enum class DroppedFileSource { kDrag, kClipboard };
+    // Direct drag selections expose paths for directories and oversized files,
+    // without granting traversal or read access to their contents.
     base::Value::List authorizeDroppedFiles(int contentsId,
         uint64_t frame_id, uint64_t frame_generation,
-        const std::vector<std::string>& paths, std::string* error);
+        const std::vector<std::string>& paths, DroppedFileSource source,
+        std::string* error);
     void revokeFile(const std::string& token);
     void revokeFilesForFrame(int contents_id, uint64_t frame_id,
         uint64_t frame_generation = 0);
@@ -181,6 +183,7 @@ private:
         std::shared_ptr<base::File> file;
         base::Time last_modified;
     };
+    std::string grantFile(AuthorizedFile file);
     std::map<std::string, AuthorizedFile> m_authorizedFiles;
     std::shared_ptr<BrokerSocketRegistry> m_brokerSocketRegistry;
     std::map<std::pair<int, std::string>, size_t> m_pendingUploadGrants;

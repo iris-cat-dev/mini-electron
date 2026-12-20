@@ -70,6 +70,18 @@ void RegisterBrokeredFile(const std::string& broker_url,
     };
 }
 
+void RegisterBrokeredPath(const std::string& broker_url,
+    std::string authorized_path, uint64_t frame_id, uint64_t size,
+    const WTF::String& content_type)
+{
+    if (broker_url.rfind("mini-electron-broker://", 0) != 0)
+        return;
+    // Report the true File.size but fail reads instead of exposing its bytes
+    // or presenting it as an empty file that could be uploaded.
+    Files()[broker_url] = {{}, {}, CreateUnavailableBlob(size, content_type),
+        std::move(authorized_path), frame_id};
+}
+
 void RegisterClipboardFile(const std::string& broker_url,
     const std::string& display_name, std::vector<uint8_t> bytes,
     std::string authorized_path, uint64_t frame_id)
@@ -105,7 +117,7 @@ blink::FileList* CreateBrokeredFileList(
     for (const WTF::String& url : broker_urls) {
         std::string key = url.Utf8();
         auto found = Files().find(key);
-        if (found == Files().end() || found->second.is_directory)
+        if (found == Files().end() || found->second.is_directory || !found->second.bytes)
             return nullptr;
         metadata.length = found->second.bytes->size();
         auto blob = GetBrokeredFileBlob(

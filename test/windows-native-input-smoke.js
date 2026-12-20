@@ -423,9 +423,24 @@ app.whenReady().then(async () => {
     const file = path.join(crowded, `${index}.txt`); fs.writeFileSync(file, ''); return file;
   });
   await rejected(excessiveEntries, '1024 native-entry count boundary');
-  const oversized = path.join(temporary, 'oversized.bin');
-  fs.writeFileSync(oversized, ''); fs.truncateSync(oversized, 50 * 1024 * 1024 + 1);
-  await rejected([oversized], '50 MiB per-file boundary');
+  const oversized = path.join(temporary, '大文件 café.png');
+  const oversizedSize = 50 * 1024 * 1024 + 1;
+  fs.writeFileSync(oversized, ''); fs.truncateSync(oversized, oversizedSize);
+  for (const selection of [[oversized], [oversized, textPath]]) {
+    await resetDrag(true, true);
+    assert.equal((await drag(selection)).effect, 'Copy', 'oversized files do not reject the drop');
+    const result = await eventually(() => value('dragState.result'), result => result !== null,
+      'oversized native drop');
+    assert.deepEqual(result.files.map(file => file.path), selection.map(file => fs.realpathSync(file)));
+    assert.equal(result.files[0].size, oversizedSize);
+    assert.equal(result.files[0].type, 'image/png');
+    assert.equal(await evaluate(`savedFiles[0].arrayBuffer().then(() => 'readable', error => error.name)`),
+      'NotReadableError', 'only the oversized file metadata is exposed');
+    if (selection.length === 2) {
+      assert.deepEqual(await value('savedFiles[1].arrayBuffer().then(bytes => Array.from(new Uint8Array(bytes)))'),
+        Array.from(textBytes), 'small siblings remain readable');
+    }
+  }
   const aggregate = [];
   for (let i = 0; i < 6; ++i) {
     const file = path.join(temporary, `aggregate-${i}.bin`); fs.writeFileSync(file, ''); fs.truncateSync(file, 45 * 1024 * 1024); aggregate.push(file);

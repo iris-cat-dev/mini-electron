@@ -3495,66 +3495,77 @@ bool ApiSession::authorizeUploadPaths(int contents_id,
     return true;
 }
 
-std::string ApiSession::authorizeFile(int contentsId, uint64_t frame_id,
-    uint64_t frame_generation, const base::FilePath& path,
-    int64_t* authorized_size, base::Time* authorized_modified,
-    base::FilePath* authorized_path)
+static std::shared_ptr<base::File> OpenAuthorizedRegularFile(
+    const base::FilePath& absolute, base::FilePath* canonical,
+    base::File::Info* info)
 {
-    constexpr int64_t kMaximumAuthorizedFileSize =
-        std::numeric_limits<int>::max();
-    base::FilePath absolute = base::MakeAbsoluteFilePath(path);
-    base::FilePath canonical;
-    if (contentsId <= 0 || !frame_id || !frame_generation || absolute.empty())
-        return std::string();
+    if (absolute.empty())
+        return {};
 #if !BUILDFLAG(IS_WIN)
     if (!IsPathFreeOfReparsePoints(absolute)
-        || !base::NormalizeFilePath(absolute, &canonical)) {
-        return std::string();
+        || !base::NormalizeFilePath(absolute, canonical)) {
+        return {};
     }
 #endif
     std::shared_ptr<base::File> file;
 #if BUILDFLAG(IS_POSIX)
-    const int descriptor = open(canonical.value().c_str(),
+    const int descriptor = open(canonical->value().c_str(),
         O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     struct stat descriptor_info = {};
     struct stat path_info = {};
     if (descriptor < 0 || fstat(descriptor, &descriptor_info) != 0
         || !S_ISREG(descriptor_info.st_mode)
-        || stat(canonical.value().c_str(), &path_info) != 0
+        || stat(canonical->value().c_str(), &path_info) != 0
         || descriptor_info.st_dev != path_info.st_dev
         || descriptor_info.st_ino != path_info.st_ino) {
         if (descriptor >= 0)
             close(descriptor);
-        return std::string();
+        return {};
     }
     file = std::make_shared<base::File>(descriptor);
 #elif BUILDFLAG(IS_WIN)
-    file = OpenWindowsAuthorizedFile(absolute, &canonical);
-    if (!file)
-        return std::string();
+    file = OpenWindowsAuthorizedFile(absolute, canonical);
 #else
-    file = std::make_shared<base::File>(canonical, base::File::FLAG_OPEN | base::File::FLAG_READ);
+    file = std::make_shared<base::File>(*canonical, base::File::FLAG_OPEN | base::File::FLAG_READ);
 #endif
-    base::File::Info info;
-    if (!file->IsValid() || !file->GetInfo(&info) || info.is_directory
-        || info.is_symbolic_link || info.size < 0
-        || info.size > kMaximumAuthorizedFileSize) {
-        return std::string();
+    if (!file || !file->IsValid() || !file->GetInfo(info) || info->is_directory
+        || info->is_symbolic_link || info->size < 0) {
+        return {};
     }
+    return file;
+}
+
+std::string ApiSession::authorizeFile(int contentsId, uint64_t frame_id,
+    uint64_t frame_generation, const base::FilePath& path,
+    int64_t* authorized_size, base::Time* authorized_modified,
+    base::FilePath* authorized_path)
+{
+    if (contentsId <= 0 || !frame_id || !frame_generation)
+        return {};
+    base::FilePath canonical;
+    base::File::Info info;
+    auto file = OpenAuthorizedRegularFile(
+        base::MakeAbsoluteFilePath(path), &canonical, &info);
+    if (!file || info.size > std::numeric_limits<int>::max())
+        return {};
     if (authorized_size)
         *authorized_size = info.size;
     if (authorized_modified)
         *authorized_modified = info.last_modified;
     if (authorized_path)
         *authorized_path = canonical;
+    return grantFile(AuthorizedFile { std::move(canonical), info.size,
+        contentsId, frame_id, frame_generation, std::move(file), info.last_modified });
+}
+
+std::string ApiSession::grantFile(AuthorizedFile file)
+{
     base::AutoLock lock(m_brokerLock);
     std::string token;
     do {
         token = base::HexEncode(base::RandBytesAsVector(16));
     } while (m_authorizedFiles.contains(token));
-    m_authorizedFiles.emplace(token, AuthorizedFile {
-        canonical, info.size, contentsId, frame_id, frame_generation,
-        std::move(file), info.last_modified });
+    m_authorizedFiles.emplace(token, std::move(file));
     return token;
 }
 
@@ -3677,7 +3688,8 @@ base::Value::List ApiSession::authorizeSelectedFiles(int contentsId,
 
 base::Value::List ApiSession::authorizeDroppedFiles(int contentsId,
     uint64_t frame_id, uint64_t frame_generation,
-    const std::vector<std::string>& paths, std::string* error)
+    const std::vector<std::string>& paths, DroppedFileSource source,
+    std::string* error)
 {
     constexpr size_t kMaximumDroppedFiles = 1024;
     constexpr size_t kMaximumPathLength = 4096;
@@ -3713,48 +3725,44 @@ base::Value::List ApiSession::authorizeDroppedFiles(int contentsId,
             || info.is_symbolic_link) {
             return fail("Native drag path is unreadable or is a symbolic link");
         }
-        const std::string canonical_path = canonical.AsUTF8Unsafe();
-        const std::string display_name = canonical.BaseName().AsUTF8Unsafe();
+
+        base::Value::Dict file;
+        file.Set("directory", info.is_directory);
+        if (info.is_directory) {
+            file.Set("size", 0);
+        } else {
+            // Use the checked handle's metadata even when no read grant is
+            // issued. A path lookup alone could race with path replacement.
+            auto opened = OpenAuthorizedRegularFile(absolute, &canonical, &info);
+            if (!opened)
+                return fail("Native drag file changed before authorization");
+            if (info.size > kMaximumDroppedFileBytes
+                && source == DroppedFileSource::kDrag) {
+                file.Set("pathOnlySize", base::NumberToString(info.size));
+            } else {
+                if (info.size > kMaximumDroppedFileBytes
+                    || info.size > kMaximumTotalBytes - total_bytes) {
+                    return fail("Native drag exceeds file size limits");
+                }
+                total_bytes += info.size;
+                auto token = grantFile(AuthorizedFile { canonical, info.size,
+                    contentsId, frame_id, frame_generation, std::move(opened),
+                    info.last_modified });
+                granted_tokens.push_back(token);
+                file.Set("token", std::move(token));
+                file.Set("size", static_cast<int>(info.size));
+            }
+        }
+        std::string canonical_path = canonical.AsUTF8Unsafe();
+        std::string display_name = canonical.BaseName().AsUTF8Unsafe();
         if (canonical_path.empty() || canonical_path.size() > kMaximumPathLength
             || display_name.empty() || display_name.size() > kMaximumPathLength) {
             return fail("Canonical native drag path exceeds platform limits");
         }
-
-        base::Value::Dict file;
-        file.Set("name", display_name);
-        file.Set("path", canonical_path);
-        file.Set("directory", info.is_directory);
+        file.Set("name", std::move(display_name));
+        file.Set("path", std::move(canonical_path));
         file.Set("lastModified",
             info.last_modified.InMillisecondsFSinceUnixEpochIgnoringNull());
-        if (info.is_directory) {
-            file.Set("size", 0);
-        } else {
-            if (info.size < 0 || info.size > kMaximumDroppedFileBytes
-                || info.size > kMaximumTotalBytes - total_bytes) {
-                return fail("Native drag exceeds file size limits");
-            }
-            int64_t authorized_size = 0;
-            base::Time authorized_modified;
-            base::FilePath authorized_path;
-            std::string token = authorizeFile(contentsId, frame_id,
-                frame_generation, absolute, &authorized_size,
-                &authorized_modified, &authorized_path);
-            if (token.empty())
-                return fail("Native drag file changed before authorization");
-            if (authorized_size > kMaximumDroppedFileBytes
-                || authorized_size > kMaximumTotalBytes - total_bytes) {
-                revokeFile(token);
-                return fail("Native drag exceeds file size limits");
-            }
-            total_bytes += authorized_size;
-            granted_tokens.push_back(token);
-            file.Set("token", std::move(token));
-            file.Set("size", static_cast<int>(authorized_size));
-            file.Set("name", authorized_path.BaseName().AsUTF8Unsafe());
-            file.Set("path", authorized_path.AsUTF8Unsafe());
-            file.Set("lastModified",
-                authorized_modified.InMillisecondsFSinceUnixEpochIgnoringNull());
-        }
         files.Append(std::move(file));
     }
     return files;

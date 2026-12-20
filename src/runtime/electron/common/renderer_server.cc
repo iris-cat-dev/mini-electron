@@ -2713,6 +2713,17 @@ private:
                 ? metadata->FindInt("size") : std::nullopt;
             std::optional<bool> directory = metadata
                 ? metadata->FindBool("directory") : std::nullopt;
+            const std::string* path_only_size = metadata
+                ? metadata->FindString("pathOnlySize") : nullptr;
+            const bool path_only = path_only_size != nullptr;
+            int64_t item_size = size.value_or(-1);
+            const bool valid_size = path_only
+                ? !size && !directory.value_or(true)
+                    && base::StringToInt64(*path_only_size, &item_size)
+                    && item_size > kMaximumDroppedFileBytes
+                : item_size >= 0 && item_size <= kMaximumDroppedFileBytes
+                    && item_size <= kMaximumTotalBytes - *total_bytes
+                    && (!directory.value_or(false) || item_size == 0);
             const std::string* token = metadata
                 ? metadata->FindString("token") : nullptr;
             const double last_modified = metadata
@@ -2721,7 +2732,7 @@ private:
                 && name->size() <= 4096 && *name != "." && *name != ".."
                 && name->find('/') == std::string::npos
                 && name->find('\\') == std::string::npos;
-            const bool valid_token = directory.value_or(false)
+            const bool valid_token = (path_only || directory.value_or(false))
                 ? !token
                 : token && !token->empty() && token->size() <= 256
                     && std::all_of(token->begin(), token->end(), [](char c) {
@@ -2731,21 +2742,18 @@ private:
                             || c == '-' || c == '_';
                     });
             if (!valid_name || !path || path->empty() || path->size() > 4096
-                || !size || *size < 0 || !directory || !valid_token
-                || !std::isfinite(last_modified)
-                || (*directory && *size != 0)
-                || (!*directory && *size > kMaximumDroppedFileBytes)
-                || *size > kMaximumTotalBytes - *total_bytes) {
+                || !valid_size || !directory || !valid_token
+                || !std::isfinite(last_modified)) {
                 (*next)("native drag returned invalid file metadata");
                 return;
             }
-            *total_bytes += *size;
+            if (!path_only)
+                *total_bytes += item_size;
             std::string name_copy = *name;
             std::string path_copy = *path;
             std::string token_copy = token ? *token : std::string();
             const bool is_directory = *directory;
-            const int item_size = *size;
-            const std::string broker_host = is_directory
+            const std::string broker_host = (is_directory || path_only)
                 ? "drag-" + base::NumberToString(generation) + "-"
                     + base::NumberToString(item_index)
                 : token_copy;
@@ -2756,23 +2764,28 @@ private:
                                      next, file_system_id, broker_url,
                                      name = std::move(name_copy),
                                      path = std::move(path_copy), item_size,
-                                     last_modified, is_directory](
+                                     last_modified, is_directory, path_only](
                                      std::vector<uint8_t> bytes) mutable {
                 if (native_drag_generation_ != generation) {
                     *next = {};
                     return;
                 }
-                content::RegisterBrokeredFile(broker_url, name,
-                    std::move(bytes), path, frame_id, is_directory);
-                native_drag_broker_urls_.push_back(broker_url);
                 std::string mime_type;
                 if (!is_directory) {
                     net::GetMimeTypeFromFile(
                         base::FilePath::FromUTF8Unsafe(name), &mime_type);
                 }
+                const auto content_type = blink::WebString::FromUTF8(mime_type);
+                if (path_only) {
+                    content::RegisterBrokeredPath(broker_url, std::move(path),
+                        frame_id, item_size, content_type);
+                } else {
+                    content::RegisterBrokeredFile(broker_url, name,
+                        std::move(bytes), std::move(path), frame_id, is_directory);
+                }
+                native_drag_broker_urls_.push_back(broker_url);
                 scoped_refptr<blink::BlobDataHandle> blob =
-                    content::GetBrokeredFileBlob(frame_id, broker_url,
-                        blink::WebString::FromUTF8(mime_type));
+                    content::GetBrokeredFileBlob(frame_id, broker_url, content_type);
                 if (!blob || blob->size() != static_cast<uint64_t>(item_size)) {
                     (*next)("native drag failed to create brokered file");
                     return;
@@ -2785,17 +2798,17 @@ private:
                     blink::WebString::FromUTF8(file_system_id);
                 item.blob_info = blink::WebBlobInfo(blob,
                     blink::WebString::FromUTF8(name),
-                    blink::WebString::FromUTF8(mime_type),
+                    content_type,
                     base::Time::FromMillisecondsSinceUnixEpoch(last_modified),
                     item_size);
                 output_items->emplace_back(std::move(item));
                 (*next)({});
             };
-            if (is_directory) {
+            if (is_directory || path_only) {
                 register_item({});
                 return;
             }
-            ReadAuthorizedUpload(frame_id, token_copy, item_size,
+            ReadAuthorizedUpload(frame_id, token_copy, static_cast<int>(item_size),
                 [register_item = std::move(register_item), next](
                     std::vector<uint8_t> bytes,
                     std::string read_error) mutable {

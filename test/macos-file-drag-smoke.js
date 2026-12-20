@@ -121,7 +121,9 @@ app.whenReady().then(async () => {
             type: file.type,
             size: file.size,
             path: nativeFileDrag.getPath(file),
-            bytes: Array.from(new Uint8Array(await file.arrayBuffer())),
+            bytes: await file.arrayBuffer().then(
+              bytes => Array.from(new Uint8Array(bytes)),
+              error => ({ error: error.name })),
           })));
           window.dragState.dropResult = {
             types,
@@ -141,8 +143,6 @@ app.whenReady().then(async () => {
   assert.equal(native.nonFile(title), 0, 'non-file pasteboard drags must be rejected');
   assert.equal(native.begin(title, [fifoPath], 400, 300), 0,
     'special files must be rejected without blocking AppKit');
-  assert.equal(native.begin(title, [oversizedPath], 400, 300), 0,
-    'oversized files must be rejected before renderer allocation');
 
   assert.equal(native.begin(title, [imagePath], 400, 300), 1);
   native.leave();
@@ -185,6 +185,22 @@ app.whenReady().then(async () => {
   assert.deepEqual(folderEntry, { name: folder.name, fullPath: `/${folder.name}`,
     isFile: false, isDirectory: true });
   assert.equal(state.dropResult.forgedPath, '');
+
+  await evaluate('window.dragState = { events: [], dropResult: null }');
+  assert.equal(native.begin(title, [oversizedPath, imagePath], 400, 300), 1);
+  await eventually('window.dragState.events', events =>
+    events.includes('dragenter'), 'oversized dragenter');
+  assert.equal(native.update(), 1);
+  await eventually('window.dragState.events', events =>
+    events.includes('dragover'), 'oversized dragover');
+  assert.equal(native.drop(), true);
+  const mixed = await eventually('window.dragState.dropResult', result =>
+    result !== null, 'oversized mixed drop');
+  assert.deepEqual(mixed.files.map(file => file.path),
+    [fs.realpathSync(oversizedPath), expectedImagePath]);
+  assert.equal(mixed.files[0].size, 50 * 1024 * 1024 + 1);
+  assert.deepEqual(mixed.files[0].bytes, { error: 'NotReadableError' });
+  assert.deepEqual(mixed.files[1].bytes, Array.from(png));
 
   await evaluate('window.dragState = { events: [], dropResult: null }');
   assert.equal(native.begin(title, [imagePath], 400, 300), 1);

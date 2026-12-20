@@ -1257,7 +1257,7 @@ bool WebContents::sendNativeFileDrag(base::Value::Dict event,
         std::string error;
         base::Value::List files = session->authorizeDroppedFiles(
             m_id, m_main_frame_id, target_frame->second.generation,
-            paths, &error);
+            paths, ApiSession::DroppedFileSource::kDrag, &error);
         if (!error.empty() || files.empty()) {
             m_native_drag_active = false;
             return false;
@@ -2780,7 +2780,8 @@ void WebContents::onRendererEvent(base::Value::Dict event)
                 base::Value::List files;
                 if (!paths.empty())
                     files = session->authorizeDroppedFiles(m_id, frame_id,
-                        frame.generation, paths, &error);
+                        frame.generation, paths, ApiSession::DroppedFileSource::kClipboard,
+                        &error);
                 const auto after = mini_electron::GetClipboardSequence();
                 if (!error.empty() || after.high != sequence.high || after.low != sequence.low) {
                     for (const auto& file : files) {

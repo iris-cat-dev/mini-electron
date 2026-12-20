@@ -553,22 +553,26 @@ BlobEntry::BlobEntry(::mojo::PendingReceiver<::blink::mojom::blink::Blob> blob, 
 }
 
 BlobEntry::BlobEntry(mojo::PendingReceiver<blink::mojom::blink::Blob> blob,
-    const std::string& uuid, const std::string& content_type, std::vector<uint8_t> bytes)
-    : m_valid(true), m_blobReceiverRefCount(1), m_uuid(uuid), m_contentType(content_type)
+    const std::string& uuid, const std::string& content_type,
+    std::optional<std::vector<uint8_t>> bytes)
+    : m_valid(true), m_payloadUnavailable(!bytes), m_blobReceiverRefCount(1),
+      m_uuid(uuid), m_contentType(content_type)
 {
-    auto* element = new DataElementImpl();
-    element->tag = DataElementType::kBytes;
-    element->u.bytes = new DataElementBytesImpl{bytes.size(), std::move(bytes)};
-    m_elements.push_back(element);
+    if (bytes) {
+        auto* element = new DataElementImpl();
+        element->tag = DataElementType::kBytes;
+        element->u.bytes = new DataElementBytesImpl{bytes->size(), std::move(*bytes)};
+        m_elements.push_back(element);
+    }
     new BlobReceiver(blob.PassPipe(), uuid);
 }
 
-scoped_refptr<blink::BlobDataHandle> CreateOwnedBytesBlob(
-    std::vector<uint8_t> bytes, const WTF::String& content_type)
+static scoped_refptr<blink::BlobDataHandle> CreateRegisteredBlob(
+    uint64_t size, const WTF::String& content_type,
+    std::optional<std::vector<uint8_t>> bytes)
 {
     if (!s_blobEntrys)
         s_blobEntrys = new std::map<std::string, BlobEntry*>();
-    const auto size = bytes.size();
     const std::string uuid = base::Uuid::GenerateRandomV4().AsLowercaseString();
     mojo::PendingRemote<blink::mojom::blink::Blob> remote;
     auto receiver = remote.InitWithNewPipeAndPassReceiver();
@@ -576,6 +580,19 @@ scoped_refptr<blink::BlobDataHandle> CreateOwnedBytesBlob(
     (*s_blobEntrys)[uuid] = entry;
     return blink::BlobDataHandle::Create(WTF::String::FromUTF8(uuid), content_type, size,
         std::move(remote));
+}
+
+scoped_refptr<blink::BlobDataHandle> CreateOwnedBytesBlob(
+    std::vector<uint8_t> bytes, const WTF::String& content_type)
+{
+    const auto size = bytes.size();
+    return CreateRegisteredBlob(size, content_type, std::move(bytes));
+}
+
+scoped_refptr<blink::BlobDataHandle> CreateUnavailableBlob(
+    uint64_t size, const WTF::String& content_type)
+{
+    return CreateRegisteredBlob(size, content_type, std::nullopt);
 }
 
 BlobEntry::~BlobEntry()
@@ -609,7 +626,7 @@ int64_t ReadBlobRange(BlobEntry* source, std::vector<Byte>* buffer,
     const size_t original_size = buffer->size();
     auto visit = [&](auto&& visit, BlobEntry* entry, int64_t offset,
                      int64_t requested, int64_t* total, unsigned depth) -> int64_t {
-        if (depth > 128)
+        if (depth > 128 || entry->m_payloadUnavailable)
             return -1;
         *total = 0;
         int64_t received = 0;

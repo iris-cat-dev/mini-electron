@@ -196,12 +196,17 @@ runtime failed because a removed listener still consumed a renderer message.
 
 Native AppKit file drags and Windows Explorer OLE `CF_HDROP` file/folder drags
 are exposed as brokered DOM `File` objects only after the browser authorizes the
-current document. Regular files are limited to 50 MiB each and 256 MiB per drag;
-symbolic links, Windows reparse-point path components, special files, stale
-documents, and forged `File` objects cannot disclose host paths. Directories
-expose entry metadata without granting renderer traversal. Clipboard images in
-ImageIO-supported formats on macOS and PNG/native DIB input on Windows are decoded
-and bounded before Blink receives them; malformed images are omitted. Native drag hit testing converts AppKit
+current document. Files above 50 MiB report their original size and authorized
+path to `webUtils.getPathForFile` but have no readable payload. Smaller files in
+the same drop keep their normal snapshots, subject to the 256 MiB aggregate
+snapshot limit. This does not change clipboard or file-picker limits. Symbolic
+links, Windows reparse-point path components, special files, stale documents,
+and forged `File` objects cannot disclose host paths. Directories expose entry
+metadata without granting renderer traversal.
+
+Clipboard images in ImageIO-supported formats on macOS and PNG/native DIB
+input on Windows are decoded and bounded before Blink receives them; malformed
+images are omitted. Native drag hit testing converts AppKit
 logical view coordinates or Win32 physical client coordinates to Blink viewport
 pixels using the current display scale; screen coordinates remain logical.
 Bounded drag targets ensure DPI conversion errors cannot pass through
