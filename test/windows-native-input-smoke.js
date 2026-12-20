@@ -437,7 +437,8 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(`savedFiles[0].arrayBuffer().then(() => 'readable', error => error.name)`),
       'NotReadableError', 'only the oversized file metadata is exposed');
     if (selection.length === 2) {
-      assert.deepEqual(await value('savedFiles[1].arrayBuffer().then(bytes => Array.from(new Uint8Array(bytes)))'),
+      const bytes = await evaluate('savedFiles[1].arrayBuffer().then(buffer => JSON.stringify(Array.from(new Uint8Array(buffer))))');
+      assert.deepEqual(JSON.parse(bytes),
         Array.from(textBytes), 'small siblings remain readable');
     }
   }
