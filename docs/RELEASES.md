@@ -6,6 +6,24 @@
 
 These are historical release and verification records, not a claim that every platform ships every change. npm installer and native runtime versions are independent. See [installation](INSTALLATION.md) and [publishing](RELEASING.md).
 
+### Windows runtime 0.1.52 — large file drops
+
+Published [v0.1.52](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.52)
+from [`250e687e9`](https://github.com/iris-cat-dev/mini-electron/commit/250e687e9b19219fd88b69bca508cca5e0114372).
+Dropping a file larger than 50 MiB from Explorer no longer rejects the entire
+drop. `webUtils.getPathForFile()` returns the authorized path and the `File`
+reports its size and type, but `arrayBuffer()` rejects with `NotReadableError`.
+Smaller files in the same drop remain readable within the 256 MiB aggregate
+snapshot limit. Clipboard and file-picker limits are unchanged.
+
+The packaged Windows native-input smoke passed, including single and mixed
+OLE drops with a 50 MiB + 1 byte file. Native SQLite, protocol identity,
+broker storage and software compositor checks also passed.
+All four GitHub assets matched their local sizes and SHA-256 hashes. With npm
+installer `0.1.13`, a pinned install, a fresh unpinned install and an explicit
+update from `0.1.51` all ran the same verified `0.1.52` executable (ABI `134`).
+The macOS channel and npm package are unchanged.
+
 ### Windows runtime 0.1.50 — native select popup shutdown
 
 Published [v0.1.50](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.50)
