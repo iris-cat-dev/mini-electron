@@ -6,6 +6,21 @@
 
 These are historical release and verification records, not a claim that every platform ships every change. npm installer and native runtime versions are independent. See [installation](INSTALLATION.md) and [publishing](RELEASING.md).
 
+### Windows runtime 0.1.53 — Intl duration units
+
+Published [v0.1.53](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.53)
+from [`ebcc7f1ac`](https://github.com/iris-cat-dev/mini-electron/commit/ebcc7f1ac44dd6b8b1200222ca49aa8d937817de).
+Windows now links Chromium's ICU data package so `Intl.NumberFormat` can format
+duration units in both the main and renderer processes. The regression reproduced
+an ICU error on `0.1.52` and passed in English and Simplified Chinese on `0.1.53`.
+Native SQLite, async context, broker storage, and software compositor schema
+checks also passed.
+
+All four GitHub assets matched their local sizes and SHA-256 hashes. With npm
+installer `0.1.13`, a pinned install, a fresh unpinned install, and an explicit
+update from `0.1.52` all ran the same verified `0.1.53` executable (Node ABI
+`134`). The macOS channel and npm package are unchanged.
+
 ### Windows runtime 0.1.52 — large file drops
 
 Published [v0.1.52](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.52)
