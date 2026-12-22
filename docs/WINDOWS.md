@@ -417,6 +417,7 @@ MINI_GPU_SMOKE_EXPECT_SOFTWARE=1 MINI_GPU_SMOKE_DISABLE_WITH_API=1 ./out/windows
 MINI_ELECTRON_DISABLE_GPU=1 MINI_GPU_SMOKE_EXPECT_SOFTWARE=1 MINI_GPU_SMOKE_EXPECT_NATIVE_CPU=1 ./out/windows-x64/mini-electron.exe --app=test/windows-gpu-compositor-smoke.js
 ./out/windows-x64/mini-electron.exe --app=test/windows-gpu-guests-smoke.js
 ./out/windows-x64/mini-electron.exe --app=test/execute-javascript-smoke.js
+./out/windows-x64/mini-electron.exe --app=test/intl-unit-smoke.js
 ./out/windows-x64/mini-electron.exe --app=test/generated-image-download-smoke.js
 ./out/windows-x64/mini-electron.exe --app=test/windows-clipboard-image-smoke.js
 ./out/windows-x64/mini-electron.exe --app=test/windows-wheel-smoke.js

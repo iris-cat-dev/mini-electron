@@ -1213,8 +1213,7 @@
     <ClCompile Include="..\..\..\third_party\icu\source\io\uscanf_p.cpp" />
     <ClCompile Include="..\..\..\third_party\icu\source\io\ustdio.cpp" />
     <ClCompile Include="..\..\..\third_party\icu\source\io\ustream.cpp" />
-    <ClCompile Include="..\..\..\third_party\icu\source\stubdata\stubdata.cpp" />
-    <!--<ClCompile Include="..\..\..\third_party\icu\flutter\icudtl.cpp" />-->
+    <ClCompile Include="..\..\..\src\runtime\engine\resources\icudtl.cc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

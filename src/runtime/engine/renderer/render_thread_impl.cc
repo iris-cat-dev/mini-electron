@@ -66,7 +66,6 @@
 #include "base/timer/timer.h"
 #include "base/trace_event/process_memory_dump.h"
 #include "third_party/icu/source/common/unicode/uclean.h"
-#include "third_party/icu/source/common/unicode/udata.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
 #include "third_party/skia/include/ports/SkFontMgr_directory.h"
 #include "third_party/skia/include/core/SkGraphics.h"
@@ -91,9 +90,6 @@
 #include <new>
 #include <utility>
 
-#if !BUILDFLAG(IS_MAC)
-extern unsigned char icudtlData[1884304];
-#endif
 extern unsigned char SnapshotBlobBinX86[328619];
 extern unsigned char SnapshotBlobBinX64[327326];
 extern unsigned char SnapshotBlobBinX64Linux[471944];
@@ -249,13 +245,7 @@ void RenderThreadImpl::ThreadDelegate::BindToCurrentThread()
 static void initializeICUData()
 {
     UErrorCode error = U_ZERO_ERROR;
-#if BUILDFLAG(IS_MAC)
-    // The macOS target links //third_party/icu:icudata. Let ICU discover that
-    // full data package instead of replacing it with MiniBlink's legacy copy.
     u_init(&error);
-#else
-    udata_setCommonData(const_cast<uint8_t*>(icudtlData), &error);
-#endif
     CHECK(U_SUCCESS(error)) << "ICU initialization failed: " << u_errorName(error);
 }
 

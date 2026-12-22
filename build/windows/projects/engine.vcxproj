@@ -1299,7 +1299,6 @@
     <ClCompile Include="..\..\..\src\runtime\engine\renderer\web_worker_fetch_context_impl.cc" />
     <ClCompile Include="..\..\..\src\runtime\engine\resources\embedded_win_x64.cc" />
     <ClCompile Include="..\..\..\src\runtime\engine\resources\embedded_win_x86.cc" />
-    <ClCompile Include="..\..\..\src\runtime\engine\resources\icudtl.cc" />
     <ClCompile Include="..\..\..\src\runtime\engine\resources\v8108_snapshot_blob_bin_win_x64.cc" />
     <ClCompile Include="..\..\..\src\runtime\engine\resources\v8108_snapshot_blob_bin_x86.cc" />
     <ClCompile Include="..\..\..\src\runtime\engine\ui\clipboard_util.cc" />
