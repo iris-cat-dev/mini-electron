@@ -149,6 +149,7 @@ network::mojom::URLResponseHeadPtr convertWebURLResponseToHttpResponseHeaders(co
     HeadersVisitor headersVisitor(&builder);
     response.VisitHttpHeaderFields(&headersVisitor);
     responseHead->headers = builder.Build();
+    responseHead->response_type = response.GetType();
 
     responseHead->mime_type = response.MimeType().Utf8();
     //responseHead->charset = response.MimeType().Utf8();

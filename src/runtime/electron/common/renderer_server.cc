@@ -35,6 +35,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "src/runtime/electron/common/world_ids.h"
 #include "src/runtime/electron/common/v8_util.h"
 #include "build/build_config.h"
@@ -5529,6 +5530,8 @@ private:
                         result.FindString("statusText");
                     mini_electron_net_set_http_status(job, status,
                         status_text ? status_text->c_str() : "OK");
+                    if (result.FindBool("opaqueImage").value_or(false))
+                        job->m_response.SetType(network::mojom::FetchResponseType::kOpaque);
                     if (std::string* final_url =
                             result.FindString("finalUrl")) {
                         mini_electron_net_set_response_url(job,

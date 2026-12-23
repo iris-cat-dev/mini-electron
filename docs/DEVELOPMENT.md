@@ -518,6 +518,26 @@ the original message type across continuation and interleaved control frames.
 The actual text/binary, ping/pong and close smoke passes in both process modes.
 The macOS source path is integrated but has not been built or run for this change.
 
+## Cross-origin images
+
+The session broker distinguishes embedding an image from reading its contents.
+A bodyless `GET` with image resource type, image destination and `no-cors` mode
+can display a cross-origin image without `Access-Control-Allow-Origin`. The
+broker checks Cross-Origin-Resource-Policy and marks the result opaque for Blink.
+An intervening cross-origin redirect taints the canvas even if the final URL is
+same-origin. Use `crossorigin="anonymous"` with server CORS approval for pixel
+access. This exception does not apply to JavaScript `fetch()` or XHR.
+
+Private-network authorization and DNS pinning still apply at each hop. A
+transparent proxy that synthesizes reserved addresses (e.g. `198.18.0.0/15`)
+can still trigger a private-network preflight from an application scheme.
+Use real-address DNS for public hosts rather than treating the reserved range
+as public or disabling `webSecurity`.
+
+Run `out/windows-x64/mini-electron.exe --app=test/cross-origin-image-smoke.js`
+with and without `--single-process`. The fixture uses two loopback origins, an
+application protocol and an opaque document; it requires no external service.
+
 ## Windows HTTPS/WSS certificate trust
 
 Source builds initialize native Session HTTPS and WSS broker connections through

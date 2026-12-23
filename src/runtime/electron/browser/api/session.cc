@@ -52,7 +52,12 @@
 #include "net/base/filename_util.h"
 #include "net/base/data_url.h"
 #include "net/base/ip_address.h"
+#include "net/base/mime_sniffer.h"
 #include "net/base/mime_util.h"
+#include "services/network/public/cpp/cross_origin_embedder_policy.h"
+#include "services/network/public/cpp/cross_origin_resource_policy.h"
+#include "services/network/public/cpp/document_isolation_policy.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "third_party/libcurl/include/curl/curl.h"
 #include "third_party/libcurl/include/curl/header.h"
 #include <algorithm>
@@ -205,6 +210,7 @@ struct BrokerNetworkRequest {
     bool allow_running_insecure_content = false;
     bool initiator_is_local_application = false;
     bool force_preflight = false;
+    bool image_destination = false;
     CURLSH* cookie_share = nullptr;
     std::shared_ptr<std::atomic_bool> canceled;
     // Only browser-created downloads may resolve generated renderer resources.
@@ -893,6 +899,22 @@ bool RunCurlRequest(const BrokerNetworkRequest& request, const GURL& url,
     return false;
 }
 
+bool IsImageResponse(const std::string& content_type,
+    const std::vector<uint8_t>& body)
+{
+    if (base::StartsWith(content_type, "image/",
+            base::CompareCase::INSENSITIVE_ASCII))
+        return true;
+    // Some image hosts serve binary downloads as application/octet-stream.
+    std::string sniffed;
+    return !body.empty()
+        && net::SniffMimeTypeFromLocalData(
+            std::string_view(reinterpret_cast<const char*>(body.data()),
+                std::min(body.size(), static_cast<size_t>(net::kMaxBytesToSniff))),
+            &sniffed)
+        && base::StartsWith(sniffed, "image/");
+}
+
 BrokerNetworkResult PerformBrokerNetworkRequest(BrokerNetworkRequest request)
 {
     BrokerNetworkResult output;
@@ -946,6 +968,10 @@ BrokerNetworkResult PerformBrokerNetworkRequest(BrokerNetworkRequest request)
     }
 
     std::string method = request.method;
+    const bool image_get = request.image_destination && method == "GET"
+        && request.body.empty();
+    // Crossing an origin taints the whole chain, even if it redirects back.
+    bool opaque_image = false;
     for (int redirects = 0; redirects <= 10; ++redirects) {
         if (request.web_security
             && initiator.SchemeIsCryptographic()
@@ -956,8 +982,11 @@ BrokerNetworkResult PerformBrokerNetworkRequest(BrokerNetworkRequest request)
         }
         const bool cross_origin =
             !initiator.is_valid() || !SameOrigin(initiator, current);
+        if (request.web_security && cross_origin && image_get
+            && request.mode == "no-cors")
+            opaque_image = true;
         const bool enforce_cors = request.web_security && cross_origin
-            && request.mode != "navigate";
+            && request.mode != "navigate" && !opaque_image;
         if (cross_origin && request.web_security
             && request.mode == "same-origin") {
             output.error = "Cross-origin request blocked";
@@ -980,10 +1009,16 @@ BrokerNetworkResult PerformBrokerNetworkRequest(BrokerNetworkRequest request)
                 || !IsSimpleCorsMethod(method)));
         std::vector<std::string> non_simple_headers;
         for (const auto& header : request.headers) {
+            // The loader adds these headers, not the image's author.
+            if (image_get
+                && (base::EqualsCaseInsensitiveASCII(header.first, "accept-encoding")
+                    || base::EqualsCaseInsensitiveASCII(header.first, "upgrade-insecure-requests")
+                    || base::EqualsCaseInsensitiveASCII(header.first, "user-agent")))
+                continue;
             if (!IsSimpleCorsHeader(header.first, header.second)) {
                 non_simple_headers.push_back(
                     base::ToLowerASCII(header.first));
-                preflight = preflight || enforce_cors;
+                preflight = preflight || enforce_cors || opaque_image;
             }
         }
         if (preflight) {
@@ -1048,6 +1083,18 @@ BrokerNetworkResult PerformBrokerNetworkRequest(BrokerNetworkRequest request)
             output.error = "CORS response rejected";
             return output;
         }
+        if (opaque_image) {
+            const std::string* policy = FindHeader(response.headers,
+                network::CrossOriginResourcePolicy::kHeaderName);
+            if (policy && network::CrossOriginResourcePolicy::IsBlockedByHeaderValue(
+                    current, GURL(request.url), url::Origin::Create(initiator),
+                    *policy, network::mojom::RequestMode::kNoCors,
+                    network::mojom::RequestDestination::kImage, credentials,
+                    {}, nullptr, {})) {
+                output.error = "Cross-Origin-Resource-Policy blocked image";
+                return output;
+            }
+        }
         const std::string* location = FindHeader(response.headers, "location");
         if (status >= 300 && status < 400 && location) {
             if (redirects == 10) {
@@ -1076,6 +1123,13 @@ BrokerNetworkResult PerformBrokerNetworkRequest(BrokerNetworkRequest request)
             }
             current = std::move(next);
             continue;
+        }
+        if (opaque_image) {
+            if (!IsImageResponse(content_type, response.body)) {
+                output.error = "Opaque image response is not an image";
+                return output;
+            }
+            output.value.Set("opaqueImage", true);
         }
         output.value.Set("status", static_cast<int>(status));
         output.value.Set("statusText", response.status_text);
@@ -4040,6 +4094,9 @@ void ApiSession::handleNetworkBroker(int contentsId,
         request.credentials_mode = trusted_browser_navigation
             ? "include" : kCredentialsModes[*credentials_mode];
         request.resource_type = *resource_type;
+        request.image_destination = *resource_type == "image"
+            && payload.FindInt("destination")
+                == static_cast<int>(network::mojom::RequestDestination::kImage);
         request.initiator_origin = approved_navigation
             ? (frameContext.navigation_initiator_origin.empty()
                     ? "null"
