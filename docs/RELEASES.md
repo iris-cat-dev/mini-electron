@@ -6,6 +6,22 @@
 
 These are historical release and verification records, not a claim that every platform ships every change. npm installer and native runtime versions are independent. See [installation](INSTALLATION.md) and [publishing](RELEASING.md).
 
+### Windows runtime 0.1.54 — cross-origin images
+
+Published [v0.1.54](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.54)
+from [`6999705d8`](https://github.com/iris-cat-dev/mini-electron/commit/6999705d8ad491c8df0a036c9cb1b6d033e36fd7).
+Ordinary cross-origin `<img>` loads no longer trigger unnecessary CORS
+preflights. Displaying an image does not grant pixel access, even after a
+redirect back to the original origin. CORP and private network checks still
+apply. Proxies that resolve public names to reserved Fake-IP addresses can
+still trigger a private network preflight.
+
+All four GitHub assets matched their local sizes and SHA-256 hashes. With npm
+installer `0.1.13`, a fresh unpinned install, a pinned install and an explicit
+update from `0.1.53` ran the same verified executable (ABI `134`). All three
+passed the image embedding, canvas, CORS, CORP, redirect and private network
+checks. The macOS channel and npm package are unchanged.
+
 ### Windows runtime 0.1.53 — Intl duration units
 
 Published [v0.1.53](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.53)
