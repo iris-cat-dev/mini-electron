@@ -22,6 +22,9 @@ inline uint64_t NextCompositorDiagnosticId() {
   return next.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
+// Trace every new backing, but only exceptional stages on steady-state frames.
+inline constexpr auto kSlowCompositorStage = base::Milliseconds(32);
+
 // Numeric records only: no allocation, resource ownership, or I/O on append.
 // Callers provide sequence affinity/locking. Strings must be static literals.
 template <size_t Capacity = 64>
@@ -29,10 +32,13 @@ class CompositorDiagnosticEvents {
  public:
   void Add(uint64_t owner, const char* type, uint64_t identity = 0,
            uint64_t source = 0, uint64_t frame = 0, int layer = 0,
-           int width = 0, int height = 0, int32_t result = 0) {
+           int width = 0, int height = 0, int32_t result = 0,
+           base::TimeTicks started = {}) {
+    const auto now = base::TimeTicks::Now();
     entries_[next_++ % Capacity] = {
-        owner, ++sequence_, base::TimeTicks::Now().since_origin().InMicroseconds(),
-        type, identity, source, frame, layer, width, height, result};
+        owner, ++sequence_, now.since_origin().InMicroseconds(),
+        type, identity, source, frame, layer, width, height, result,
+        started.is_null() ? -1 : (now - started).InMicroseconds()};
   }
 
   void Erase(uint64_t owner) {
@@ -45,6 +51,11 @@ class CompositorDiagnosticEvents {
   void AppendTo(base::Value::Dict& value, uint64_t owner) const {
     // Bounds describe this ring before owner filtering. A sequence gap can
     // also belong to another window/view, not necessarily a lost owner event.
+    // Calibrate each process separately, not against the later JSONL write.
+    value.Set("sampleTimeUs", base::NumberToString(
+        base::TimeTicks::Now().since_origin().InMicroseconds()));
+    value.Set("sampleEpochMs", base::NumberToString(
+        base::Time::Now().InMillisecondsSinceUnixEpoch()));
     value.Set("eventHistoryCapacity", static_cast<int>(Capacity));
     value.Set("eventHistoryFirstSeq", base::NumberToString(
         sequence_ > Capacity ? sequence_ - Capacity + 1 : sequence_ ? 1 : 0));
@@ -75,6 +86,8 @@ class CompositorDiagnosticEvents {
       value.Set("width", entry.width);
       value.Set("height", entry.height);
       value.Set("result", entry.result);
+      if (entry.elapsed_us >= 0)
+        value.Set("elapsedUs", base::NumberToString(entry.elapsed_us));
       values.Append(std::move(value));
     }
     return values;
@@ -92,6 +105,7 @@ class CompositorDiagnosticEvents {
     int width = 0;
     int height = 0;
     int32_t result = 0;
+    int64_t elapsed_us = -1;
   };
   std::array<Entry, Capacity> entries_{};
   size_t next_ = 0;

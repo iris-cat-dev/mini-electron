@@ -43,6 +43,9 @@ struct PresentCounters {
   uint64_t occluded = 0;
   uint64_t mode_change = 0;
   uint64_t failures = 0;
+  uint64_t last_success_source = 0;
+  uint64_t last_success_frame = 0;
+  base::TimeTicks last_success_at;
   bool has_result = false;
   HRESULT last_result = S_OK;
 };
@@ -61,9 +64,9 @@ struct DiagnosticContext {
   PresentCounters* presents = nullptr;
 
   void Record(const char* type, int32_t result = 0,
-              uint64_t resource = 0) const {
+              uint64_t resource = 0, base::TimeTicks started = {}) const {
     events->Add(owner, type, resource ? resource : identity, source, frame,
-                layer, width, height, result);
+                layer, width, height, result, started);
   }
 };
 
@@ -447,6 +450,7 @@ class SwapChainWake final : public base::win::ObjectWatcher::Delegate {
     }
     auto state = std::make_unique<Priming>();
     state->chain = chain;
+    state->started = base::TimeTicks::Now();
     if (current_diagnostics)
       state->diagnostics = *current_diagnostics;
     state->ready.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -495,6 +499,7 @@ class SwapChainWake final : public base::win::ObjectWatcher::Delegate {
     ComPtr<IDXGISwapChain1> chain;
     ScopedHandle ready;
     std::optional<DiagnosticContext> diagnostics;
+    base::TimeTicks started;
     bool complete = false;
     bool failed = false;
   };
@@ -507,8 +512,10 @@ class SwapChainWake final : public base::win::ObjectWatcher::Delegate {
                                  ? shared.device_loss
                                  : shared.device->GetDeviceRemovedReason();
       priming_->failed = FAILED(reason);
-      if (priming_->failed && priming_->diagnostics)
-        priming_->diagnostics->Record("priming-device-failed", reason);
+      if (priming_->diagnostics)
+        priming_->diagnostics->Record(
+            priming_->failed ? "priming-device-failed" : "priming-ready",
+            reason, 0, priming_->started);
     }
     // A wake requests another non-blocking Present; DXGI remains the authority
     // on queue capacity, rather than a cached/consumed event token.
@@ -524,10 +531,15 @@ class SwapChainWake final : public base::win::ObjectWatcher::Delegate {
 PresentResult PresentSwapChain(const CompositionSwapChain& swap_chain,
                                SwapChainWake* wake,
                                UINT interval) {
+  const auto started = base::TimeTicks::Now();
   const HRESULT result =
       swap_chain.chain->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
   if (current_diagnostics && current_diagnostics->presents) {
     auto& counters = *current_diagnostics->presents;
+    const auto finished = base::TimeTicks::Now();
+    if (!interval || finished - started >= kSlowCompositorStage)
+      current_diagnostics->Record(interval ? "slow-present" : "first-present",
+                                  result, swap_chain.diagnostic_id, started);
     ++counters.attempts;
     if (result == DXGI_ERROR_WAS_STILL_DRAWING)
       ++counters.busy;
@@ -537,8 +549,14 @@ PresentResult PresentSwapChain(const CompositionSwapChain& swap_chain,
       ++counters.mode_change;
     else if (FAILED(result))
       ++counters.failures;
-    else
+    else {
       ++counters.successes;
+      // The first flip can succeed before the visual is attached. Do not
+      // confuse it with the scheduler's final-Present cache or scanout.
+      counters.last_success_source = current_diagnostics->source;
+      counters.last_success_frame = current_diagnostics->frame;
+      counters.last_success_at = finished;
+    }
     if (!counters.has_result || result != counters.last_result) {
       if (result == DXGI_ERROR_WAS_STILL_DRAWING)
         RecordDiagnostic("present-busy", result, swap_chain.diagnostic_id);
@@ -721,6 +739,7 @@ D3DFrameConsumer::~D3DFrameConsumer() = default;
 
 bool D3DFrameConsumer::Import(HANDLE renderer_process, const D3DFrame& frame,
                             bool in_process) {
+  const auto started = base::TimeTicks::Now();
   const DiagnosticContext context{&impl_->events, impl_->diagnostic_id,
       impl_->diagnostic_id, frame.source_id, frame.frame_id, 0,
       frame.width, frame.height};
@@ -867,8 +886,11 @@ bool D3DFrameConsumer::Import(HANDLE renderer_process, const D3DFrame& frame,
     return false;
   }
 
+  if (!same_source || base::TimeTicks::Now() - started >= kSlowCompositorStage)
+    context.Record(same_source ? "slow-import" :
+                   (impl_->source_id ? "source-replaced" : "source-imported"),
+                   S_OK, 0, started);
   if (!same_source) {
-    RecordDiagnostic(impl_->source_id ? "source-replaced" : "source-imported");
     impl_->texture_handle = std::move(texture_handle);
     impl_->fence_handle = std::move(fence_handle);
     impl_->source_texture = std::move(source_texture);
@@ -912,6 +934,9 @@ base::Value::Dict D3DFrameConsumer::Diagnostics() const {
     value.Set("sourceId", base::NumberToString(impl_->source_id));
     value.Set("frameId", base::NumberToString(impl_->frame_id));
     value.Set("readyValue", base::NumberToString(impl_->ready_value));
+    value.Set("releaseValue", base::NumberToString(impl_->ready_value + 1));
+    value.Set("fenceCompletedValue",
+              base::NumberToString(impl_->source_fence->GetCompletedValue()));
     value.Set("retainedTextureId", base::NumberToString(impl_->retained_texture_id));
     value.Set("width", impl_->width);
     value.Set("height", impl_->height);
@@ -1575,6 +1600,7 @@ struct DCompPresenter::Impl {
     }
 
     bool fatal_error = false;
+    bool attached_backing = false;
     for (size_t index = 0; index < requested_layers.size(); ++index) {
       const auto& layer = requested_layers[index];
       for (size_t previous_index = 0; previous_index < index;
@@ -1597,7 +1623,9 @@ struct DCompPresenter::Impl {
         return PresentationFailed();
       }
       LayerState& state = found->second;
+      const auto previous_chain = state.swap_chain.diagnostic_id;
       const PresentResult update = UpdateLayerBacking(&state, layer);
+      attached_backing |= previous_chain != state.swap_chain.diagnostic_id;
       if (update == PresentResult::kFailed)
         fatal_error = true;
       if (!SetLayerGeometry(&state, layer))
@@ -1644,8 +1672,13 @@ struct DCompPresenter::Impl {
       previous = overlay.visual.Get();
       visible_content = true;
     }
-    if (SUCCEEDED(result))
+    if (SUCCEEDED(result)) {
+      const auto started = base::TimeTicks::Now();
       result = composition_device->Commit();
+      if (attached_backing || base::TimeTicks::Now() - started >= kSlowCompositorStage)
+        context.Record(attached_backing ? "attachment-commit" : "slow-commit",
+                       result, 0, started);
+    }
     if (FAILED(result)) {
       ++commit_failures;
       ReportFailure("DirectComposition commit", result);
@@ -1764,6 +1797,12 @@ base::Value::Dict DCompPresenter::Diagnostics(HWND window, int layer_id) {
     const auto& counters = state.presents;
     if (counters.has_result)
       layer.Set("lastPresentResult", static_cast<int>(counters.last_result));
+    if (!counters.last_success_at.is_null()) {
+      layer.Set("lastFlipSourceId", base::NumberToString(counters.last_success_source));
+      layer.Set("lastFlipFrameId", base::NumberToString(counters.last_success_frame));
+      layer.Set("lastFlipTimeUs", base::NumberToString(
+          counters.last_success_at.since_origin().InMicroseconds()));
+    }
     layer.Set("presentAttempts", base::NumberToString(counters.attempts));
     layer.Set("presentSuccesses", base::NumberToString(counters.successes));
     layer.Set("presentBusy", base::NumberToString(counters.busy));

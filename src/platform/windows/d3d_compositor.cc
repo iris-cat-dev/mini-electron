@@ -412,7 +412,32 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
   SkCanvas* BeginPaint(const gfx::Rect& damage) override {
     DCHECK(runner_->RunsTasksInCurrentSequence());
     damage_rect_ = damage;
-    return Usable() && surface_ ? surface_->getCanvas() : nullptr;
+    if (!Usable() || !surface_)
+      return nullptr;
+    paint_started_ = base::TimeTicks::Now();
+    damage_source_id_ = source_id_;
+    const gfx::Rect bounds(viewport_pixel_size_);
+    if (damage == bounds) {
+      ++full_paints_;
+    } else {
+      if (damage.IsEmpty())
+        ++empty_paints_;
+      else
+        ++partial_paints_;
+      if (!root_has_drawn_)
+        Record("first-paint-not-full");
+      if (!damage.IsEmpty() && !bounds.Contains(damage))
+        Record("damage-out-of-bounds");
+    }
+    auto* canvas = surface_->getCanvas();
+    if (canvas->getSaveCount() != 1 ||
+        canvas->getDeviceClipBounds() != SkIRect::MakeWH(
+            surface_->width(), surface_->height())) {
+      ++unexpected_canvas_states_;
+      if (unexpected_canvas_states_ == 1)
+        Record("unexpected-paint-canvas");
+    }
+    return canvas;
   }
 
   void EndPaint() override { root_has_drawn_ = surface_ && !failed_; }
@@ -480,6 +505,12 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
     pending_swap_callback_ = std::move(callback);
     pending_published_ = false;
     pending_frame_counted_ = false;
+    submitted_at_ = base::TimeTicks::Now();
+    first_submission_ = published_source_id_ != pending_frame_.source_id;
+    if (!paint_started_.is_null()) {
+      RecordStage("paint-to-submit", paint_started_, submitted_at_);
+      paint_started_ = {};
+    }
 
     if (!AwaitReady(next_frame)) {
       Fail(4);
@@ -514,6 +545,8 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
       std::move(callback).Run(size);
       return;
     }
+    published_at_ = base::TimeTicks::Now();
+    RecordStage("submit-to-ready", submitted_at_, published_at_);
     pending_published_ = true;
     published_source_id_ = pending_frame_.source_id;
     published_frame_id_ = pending_frame_.frame_id;
@@ -535,6 +568,10 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
       return;
     }
 
+    if (unconsumed)
+      ++unconsumed_frames_;
+    RecordStage(unconsumed ? "ready-to-discard" : "ready-to-ack",
+                published_at_, base::TimeTicks::Now());
     const uint64_t release_value = pending_frame_.ready_value + 1;
     HRESULT result = S_OK;
     if (unconsumed) {
@@ -638,6 +675,19 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
     value.Set("scale", scale_factor_);
     value.Set("failed", failed_);
     value.Set("backingResizes", base::NumberToString(backing_resizes_));
+    value.Set("damageSourceId", base::NumberToString(damage_source_id_));
+    value.Set("fullPaints", base::NumberToString(full_paints_));
+    value.Set("partialPaints", base::NumberToString(partial_paints_));
+    value.Set("emptyPaints", base::NumberToString(empty_paints_));
+    value.Set("unexpectedCanvasStates", base::NumberToString(unexpected_canvas_states_));
+    value.Set("unconsumedFrames", base::NumberToString(unconsumed_frames_));
+    if (!pending_swap_callback_.is_null()) {
+      const auto start = pending_published_ ? published_at_ : submitted_at_;
+      value.Set("pendingStageUs", base::NumberToString(
+          (base::TimeTicks::Now() - start).InMicroseconds()));
+    }
+    if (fence_)
+      value.Set("fenceCompletedValue", base::NumberToString(fence_->GetCompletedValue()));
     value.Set("pendingSourceId", base::NumberToString(pending_frame_.source_id));
     value.Set("pendingFrameId", base::NumberToString(pending_frame_.frame_id));
     value.Set("pendingReadyValue", base::NumberToString(pending_frame_.ready_value));
@@ -688,6 +738,18 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
     registry.diagnostic_events.Add(
         view_id_, type, diagnostic_id_, source_id_, frame_id_, 0,
         viewport_pixel_size_.width(), viewport_pixel_size_.height(), result);
+  }
+
+  void RecordStage(const char* type, base::TimeTicks start, base::TimeTicks end) {
+    if (!first_submission_ && end - start < kSlowCompositorStage)
+      return;
+    // A resize can retire this texture before its acknowledgement arrives.
+    auto& registry = GlobalRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.diagnostic_events.Add(
+        view_id_, type, diagnostic_id_, pending_frame_.source_id,
+        pending_frame_.frame_id, 0, pending_frame_.width, pending_frame_.height,
+        0, start);
   }
 
   struct Image {
@@ -824,6 +886,16 @@ class D3DOutputDevice final : public viz::SoftwareOutputDevice,
   const uint64_t diagnostic_id_ = NextCompositorDiagnosticId();
   int error_ = 0;
   uint64_t backing_resizes_ = 0;
+  uint64_t damage_source_id_ = 0;
+  uint64_t full_paints_ = 0;
+  uint64_t partial_paints_ = 0;
+  uint64_t empty_paints_ = 0;
+  uint64_t unexpected_canvas_states_ = 0;
+  uint64_t unconsumed_frames_ = 0;
+  base::TimeTicks paint_started_;
+  base::TimeTicks submitted_at_;
+  base::TimeTicks published_at_;
+  bool first_submission_ = false;
   uint64_t published_source_id_ = 0;
   uint64_t published_frame_id_ = 0;
   uint64_t published_ready_value_ = 0;

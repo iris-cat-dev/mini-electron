@@ -54,6 +54,9 @@ function events(records, label) {
     assert.ok(seq > previous, `${label}: ordered, nonduplicated sequence`);
     previous = seq;
     exact(event.timeUs, `${label}.timeUs`);
+    if (event.elapsedUs !== undefined) {
+      assert.ok(exact(event.elapsedUs, `${label}.elapsedUs`) <= BigInt(event.timeUs));
+    }
     exact(event.identity, `${label}.identity`);
     exact(event.sourceId, `${label}.sourceId`);
     exact(event.frameId, `${label}.frameId`);
@@ -136,6 +139,40 @@ async function settled(contents, predicate = () => true, allowPrimedHandoff = fa
   assert.fail('compositor metadata did not stabilize at the expected lifecycle boundary: ' + JSON.stringify(last));
 }
 
+function checkPipeline({ p, c, d, layer }) {
+  for (const role of [p, c, d]) {
+    const sample = exact(role.sampleTimeUs, 'sampleTimeUs');
+    assert.ok(exact(role.sampleEpochMs, 'sampleEpochMs') > 0n);
+    assert.ok(role.events.every(event => BigInt(event.timeUs) <= sample));
+  }
+  assert.equal(p.damageSourceId, p.sourceId);
+  assert.equal(p.unexpectedCanvasStates, '0');
+  assert.ok(BigInt(p.fullPaints) > 0n);
+  assert.equal(BigInt(c.releaseValue), BigInt(c.readyValue) + 1n);
+  for (const role of [p, c]) {
+    const completed = exact(role.fenceCompletedValue, 'completed fence');
+    assert.ok(completed >= BigInt(c.releaseValue) && completed !== 0xffffffffffffffffn);
+  }
+  const first = c.events.find(event => event.sourceId === c.sourceId &&
+    ['source-imported', 'source-replaced'].includes(event.type));
+  exact(first.elapsedUs, 'import elapsed');
+  for (const type of ['paint-to-submit', 'submit-to-ready', 'ready-to-ack']) {
+    const event = p.events.find(item => item.type === type &&
+      item.sourceId === first.sourceId && item.frameId === first.frameId);
+    assert.ok(event, `missing ${type} for imported backing`);
+    exact(event.elapsedUs, type);
+  }
+  for (const type of ['first-present', 'priming-ready', 'attachment-commit']) {
+    const event = d.events.find(item => item.type === type &&
+      (type === 'attachment-commit' || item.sourceId === c.sourceId));
+    assert.ok(event, `missing ${type}`);
+    exact(event.elapsedUs, type);
+  }
+  assert.equal(layer.lastFlipSourceId, c.sourceId);
+  assert.equal(layer.lastFlipFrameId, c.frameId);
+  assert.ok(BigInt(layer.lastFlipTimeUs) <= BigInt(d.sampleTimeUs));
+}
+
 function identities(state) {
   return { rendererPid: state.p.rendererPid, outputDeviceId: state.p.outputDeviceId, sourceId: state.p.sourceId,
     consumerId: state.c.consumerId, retainedTextureId: state.c.retainedTextureId,
@@ -201,6 +238,7 @@ app.whenReady().then(async () => {
   const first = await create(30, 30);
   const initial = await settled(first.webContents);
   evidence.initial = initial.info;
+  checkPipeline(initial);
   evidence.phase = 'query-stability';
   const initialIds = identities(initial);
   for (let index = 0; index < 5; ++index) {
@@ -225,6 +263,19 @@ app.whenReady().then(async () => {
 
   const resized = await resizeAndPaint(first, reloaded, 'resize');
   evidence.resized = resized.info;
+  checkPipeline(resized);
+  evidence.phase = 'partial-damage';
+  await first.webContents.executeJavaScript(
+    `const tile = document.createElement('div');
+     tile.style.cssText = 'position:absolute;left:24px;top:40px;width:18px;height:18px;background:red';
+     document.body.append(tile); true`);
+  const added = await settled(first.webContents, state => BigInt(state.p.frameId) > BigInt(resized.p.frameId));
+  await first.webContents.executeJavaScript('document.body.lastElementChild.remove(); true');
+  const removed = await settled(first.webContents, state => BigInt(state.p.frameId) > BigInt(added.p.frameId));
+  assert.deepEqual(identities(removed), identities(resized));
+  assert.ok(BigInt(removed.p.partialPaints) > BigInt(resized.p.partialPaints));
+  assert.equal(removed.p.unexpectedCanvasStates, '0');
+  evidence.partialDamage = removed.p.lastDamage;
   assert.ok(resized.d.events.some(event => event.type === 'swapchain-replaced' &&
     event.identity === resized.layer.swapChainId && event.layerId === first.webContents.id),
   'resize records replacement of the actual native layer backing');

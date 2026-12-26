@@ -178,7 +178,20 @@ Resource IDs are logical, process-local lifetime generations, not raw pointers
 or reusable OS handles. Qualify them with the process/window/document identity.
 All 64-bit IDs, counters, event sequences, and monotonic `timeUs` values are
 decimal strings. Each event ring holds at most 64 numeric/static-label records.
-Normal frames only increment counters; JSON is constructed on explicit queries.
+JSON is constructed on explicit queries. Per-role `sampleTimeUs` and
+`sampleEpochMs` pair the monotonic clock with UTC. New GPU backings and
+individual stages taking at least 32 ms include elapsed microseconds:
+`paint-to-submit`, `submit-to-ready`, `ready-to-ack` (or `ready-to-discard`),
+`source-imported`/`source-replaced` (or `slow-import`), `first-present` (or
+`slow-present`), `priming-ready`, and `attachment-commit` (or `slow-commit`).
+These intervals can overlap. Fence notification includes callback scheduling;
+import includes enqueuing the copy and release, not GPU completion. Commit is
+window-wide. `lastFlip*` tracks a successful DXGI call even while a new chain
+is pending; the scheduler's `presented*` cache can still be zero.
+`fenceCompletedValue` samples the shared timeline without waiting; the
+consumer's `releaseValue` is the enqueued odd value, not a completion claim.
+`UINT64_MAX` indicates device removal. Damage counters describe root paint
+requests, not verification of coverage or pixel content.
 
 `eventHistoryFirstSeq`, `eventHistoryLastSeq`, `eventHistoryOverwrites`, and
 `eventHistoryCapacity` describe the ring **before owner filtering**. Producer
